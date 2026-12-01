@@ -57,6 +57,64 @@ func TestCommitChangedFilesCommitsUncommittedWork(t *testing.T) {
 	}
 }
 
+func TestCommitChangedFilesIgnoresCommittedUpstreamDivergence(t *testing.T) {
+	workDir := t.TempDir()
+	initGitRepoForCommit(t, workDir)
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = workDir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	prdPath := filepath.Join(workDir, "prd.json")
+	if err := os.WriteFile(prdPath, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "prd.json")
+	runGit("commit", "-m", "add PRD")
+	runGit("update-ref", "refs/remotes/origin/main", "HEAD")
+	runGit("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	runGit("config", "branch.main.remote", "origin")
+	runGit("config", "branch.main.merge", "refs/heads/main")
+	upstream := exec.Command("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+	upstream.Dir = workDir
+	if out, err := upstream.Output(); err != nil || strings.TrimSpace(string(out)) != "origin/main" {
+		t.Fatalf("upstream = %q, err = %v; want origin/main", out, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(workDir, "committed.txt"), []byte("already committed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "committed.txt")
+	runGit("commit", "-m", "local commit ahead of origin")
+	if err := os.WriteFile(prdPath, []byte("{\"changed\":true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	committed, err := CommitChangedFiles(workDir, "ralph: story-1/slice-1")
+	if err != nil {
+		t.Fatalf("CommitChangedFiles() error = %v, want no error for clean committed divergence", err)
+	}
+	if committed {
+		t.Fatal("CommitChangedFiles() committed = true, want false when only PRD state is modified")
+	}
+
+	status := exec.Command("git", "status", "--porcelain")
+	status.Dir = workDir
+	out, err := status.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); got != " M prd.json\n" {
+		t.Fatalf("git status after call = %q, want only modified prd.json", got)
+	}
+}
+
 func TestCommitChangedFilesSkipsPRDState(t *testing.T) {
 	workDir := t.TempDir()
 	initGitRepoForCommit(t, workDir)

@@ -185,6 +185,18 @@ func CommitChangedFiles(workDir, message string) (bool, error) {
 		}
 	}
 
+	stagedDiffCmd := exec.Command("git", "diff", "--cached", "--quiet")
+	stagedDiffCmd.Dir = workDir
+	if err := stagedDiffCmd.Run(); err == nil {
+		return false, nil
+	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 1 {
+		return false, &GitError{
+			WorkDir: workDir,
+			Command: "git diff --cached --quiet",
+			Output:  err.Error(),
+		}
+	}
+
 	commitCmd := exec.Command("git", "commit", "-m", message)
 	commitCmd.Dir = workDir
 	out, err := commitCmd.CombinedOutput()
