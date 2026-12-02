@@ -19,5 +19,6 @@ pub mod state;
 pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod video;
 pub mod worker;
 pub mod workspace;

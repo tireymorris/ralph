@@ -32,7 +32,7 @@ ralph run slices <id>           # the slices the run is building, in order
 ralph run prototype <id>        # the prototype's branch, notes and screenshots
 ralph run flows <id>            # how the user flows went, before and after the change
 ralph run differences <id>      # what the flows show differently from before the change
-ralph run demo <id>             # the recorded demo: screenshots and transcripts
+ralph run demo <id>             # the recorded demo: videos, screenshots and transcripts
 ralph run cancel <id>
 ralph profile show              # commands and convention files Ralph will use
 ralph pipeline show             # the phases a run goes through
@@ -65,7 +65,7 @@ Steps 5 to 10 run once for each slice. Every slice is built on its own branch, `
 9. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
 10. `recheck`: the checks run again if the review changed anything.
 11. `verify`: Ralph starts the application from the run's worktree and replays every user flow in `.ralph/flows` against it. A step that fails goes back to an agent with what it looked for, up to three times. Ralph then replays the same flows against the code from before the change and compares each snapshot, after replacing values that differ on every run (dates, times, generated ids, each copy's own address). An agent sorts every difference into intended or possible regression, and the run waits: approve to accept the differences, or send them back with feedback to have the change fixed and verified again. Accepted differences are remembered in `.ralph/state/accepted.json` and not asked about again unless they change. This phase is skipped when the repository has no flows.
-12. `demo`: Ralph replays the flows the run added or changed, and any flow marked `demo = true`, and records them: a screenshot after every step that changes the page, and a transcript of what each command printed. A flow that fails here is reported but does not fail the run. This phase is skipped when there is nothing to show.
+12. `demo`: Ralph replays the flows the run added or changed, and any flow marked `demo = true`, and records them: a screenshot after every step that changes the page, a video of the page when `ffmpeg` is installed, and a transcript of what each command printed. A flow that fails here is reported but does not fail the run. This phase is skipped when there is nothing to show.
 13. `publish`: an agent writes a pull request title and description for each slice. The run waits until you approve them all or send them back. On approval Ralph pushes every slice branch and opens one draft pull request per slice with `gh`, the first into the branch the run started from and each later one into the slice before it. This phase is skipped when the repository has no `origin` remote or the run made no commits.
 
 `--auto` (or the checkbox in the app) skips the questions and approves the design, the prototype and the slices. It accepts differences the sorting agent calls intended, sends possible regressions back to an agent, and fails the run if they remain. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.

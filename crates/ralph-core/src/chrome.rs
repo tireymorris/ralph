@@ -1,24 +1,38 @@
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use headless_chrome::browser::default_executable;
-use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption;
+use headless_chrome::browser::tab::EventListener;
+use headless_chrome::protocol::cdp::Page::{CaptureScreenshotFormatOption, StartScreencastFormatOption};
+use headless_chrome::protocol::cdp::types::Event;
 use headless_chrome::{Browser as Process, LaunchOptions, Tab};
 
 use crate::flow::{Browser, Page};
+use crate::video;
 
 const POLL: Duration = Duration::from_millis(50);
-const IDLE: Duration = Duration::from_secs(60 * 60);
+const IDLE: Duration = Duration::from_secs(10 * 60);
 const WINDOW: (u32, u32) = (1280, 900);
+const FRAME_QUALITY: u32 = 80;
 const FINDERS: &str = include_str!("chrome.js");
 
 pub struct Chrome {
     executable: PathBuf,
 }
 
+struct Filming {
+    stop: Arc<AtomicBool>,
+    camera: JoinHandle<()>,
+    listener: Weak<dyn EventListener<Event> + Send + Sync>,
+}
+
 struct ChromePage {
     tab: Arc<Tab>,
+    filming: Option<Filming>,
     _process: Process,
 }
 
@@ -47,7 +61,11 @@ impl Browser for Chrome {
             .map_err(|error| format!("could not configure Chrome: {error}"))?;
         let process = Process::new(options).map_err(|error| format!("could not start Chrome: {error}"))?;
         let tab = process.new_tab().map_err(|error| format!("could not open a tab: {error}"))?;
-        Ok(Box::new(ChromePage { tab, _process: process }))
+        Ok(Box::new(ChromePage {
+            tab,
+            filming: None,
+            _process: process,
+        }))
     }
 }
 
@@ -72,6 +90,12 @@ impl ChromePage {
             Some(error) => Err(error.to_owned()),
             None => Ok(reply),
         }
+    }
+}
+
+impl Drop for ChromePage {
+    fn drop(&mut self) {
+        self.cut();
     }
 }
 
@@ -103,6 +127,58 @@ impl Page for ChromePage {
                 return Err(format!("{target:?} did not appear within {}s", timeout.as_secs_f32()));
             }
             std::thread::sleep(POLL);
+        }
+    }
+
+    fn film(&mut self, frames: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(frames).map_err(|error| format!("{}: {error}", frames.display()))?;
+        let latest: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+        let (sessions, shown) = mpsc::channel();
+        let (seen, sessions) = (Arc::clone(&latest), Mutex::new(sessions));
+        let listener: Arc<dyn EventListener<Event> + Send + Sync> = Arc::new(move |event: &Event| {
+            let Event::PageScreencastFrame(frame) = event else { return };
+            if let (Ok(picture), Ok(mut seen)) = (BASE64_STANDARD.decode(&frame.params.data), seen.lock()) {
+                *seen = Some(picture);
+            }
+            if let Ok(sessions) = sessions.lock() {
+                let _ = sessions.send(frame.params.session_id);
+            }
+        });
+        let listener = self.tab.add_event_listener(listener).map_err(|error| error.to_string())?;
+        let started = self
+            .tab
+            .start_screencast(Some(StartScreencastFormatOption::Jpeg), Some(FRAME_QUALITY), None, None, Some(1));
+        started.map_err(|error| format!("could not start filming: {error}"))?;
+        let (stop, tab, frames) = (Arc::new(AtomicBool::new(false)), Arc::clone(&self.tab), frames.to_owned());
+        let stopped = Arc::clone(&stop);
+        let camera = std::thread::spawn(move || {
+            let mut count = 0;
+            let mut closing = video::CLOSING_FRAMES;
+            while closing > 0 {
+                if stopped.load(Ordering::Relaxed) {
+                    closing -= 1;
+                } else {
+                    std::thread::sleep(video::FRAME_INTERVAL);
+                }
+                for session in shown.try_iter() {
+                    let _ = tab.ack_screencast(session);
+                }
+                if let Some(picture) = latest.lock().ok().and_then(|latest| latest.clone()) {
+                    count += 1;
+                    let _ = std::fs::write(frames.join(format!("{count:05}.jpg")), picture);
+                }
+            }
+        });
+        self.filming = Some(Filming { stop, camera, listener });
+        Ok(())
+    }
+
+    fn cut(&mut self) {
+        if let Some(Filming { stop, camera, listener }) = self.filming.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = camera.join();
+            let _ = self.tab.stop_screencast();
+            let _ = self.tab.remove_event_listener(&listener);
         }
     }
 

@@ -25,6 +25,7 @@ use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
 use crate::state::{Demo, RunState};
 use crate::store::{self, RunStore};
+use crate::video;
 use crate::workspace::{Setup, Workspace};
 
 pub const WORKER_ARG: &str = "__worker";
@@ -1129,13 +1130,26 @@ impl Worker<'_> {
             }
             let dir = self.store.artifact_path(self.id, DEMO).join(&flow.name);
             let recording = flow::record(flow, &target, &chrome::Installed, &dir);
+            let video = match &recording.frames {
+                Some(frames) => {
+                    let made = video::assemble(frames, &dir.join(format!("{}.mp4", flow.name)), video::ENCODER);
+                    let _ = std::fs::remove_dir_all(frames);
+                    match &made {
+                        Ok(None) => self.note("no video: ffmpeg is not installed, so the demo has screenshots only")?,
+                        Err(problem) => self.note(&format!("no video: {problem}"))?,
+                        Ok(Some(_)) => {}
+                    }
+                    made.ok().flatten()
+                }
+                None => None,
+            };
             self.emit(Event::DemoRecorded {
                 phase: brief.phase.to_owned(),
                 demo: Demo {
                     flow: flow.name.clone(),
                     screenshots: recording.screenshots,
                     transcript: recording.transcript,
-                    video: None,
+                    video,
                 },
                 failure: recording.replay.failure,
             })?;

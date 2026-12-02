@@ -10,6 +10,7 @@ use crate::config;
 use crate::error::{Error, Result};
 
 const DEFAULT_WAIT_SECS: u64 = 10;
+const FRAMES_DIR: &str = "frames";
 const ACTIONS: &str = "visit, click, fill, wait_for, snapshot, run";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -61,6 +62,8 @@ pub trait Page {
     fn wait_for(&mut self, target: &str, timeout: Duration) -> std::result::Result<(), String>;
     fn text(&mut self, selector: Option<&str>) -> std::result::Result<String, String>;
     fn screenshot(&mut self) -> std::result::Result<Vec<u8>, String>;
+    fn film(&mut self, frames: &Path) -> std::result::Result<(), String>;
+    fn cut(&mut self);
 }
 
 pub trait Browser {
@@ -98,6 +101,7 @@ pub struct Recording {
     pub replay: Replay,
     pub screenshots: Vec<PathBuf>,
     pub transcript: Option<PathBuf>,
+    pub frames: Option<PathBuf>,
 }
 
 pub fn flows_dir(repo: &Path) -> PathBuf {
@@ -264,6 +268,7 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
     let mut snapshots = Vec::new();
     let mut screenshots = Vec::new();
     let mut transcript = String::new();
+    let mut frames = None;
     let _ = record.map(fs::create_dir_all);
     let mut failures = flow.steps.iter().enumerate().filter_map(|(index, step)| {
         let outcome = match step {
@@ -273,7 +278,15 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
                 transcript.push_str(&format!("$ {command}\n{printed}\n"));
                 ran.map(|output| snapshot.clone().map(|name| (name, output)))
             }
-            _ => on_page(step, target, browser, &mut page),
+            _ => {
+                let opened = page.is_some();
+                open(target, browser, &mut page).and_then(|page| {
+                    if let (false, Some(dir)) = (opened, record) {
+                        frames = page.film(&dir.join(FRAMES_DIR)).ok().map(|()| dir.join(FRAMES_DIR));
+                    }
+                    on_page(step, target, page)
+                })
+            }
         };
         let pictured = !matches!(step, Step::Run { .. } | Step::Snapshot { .. });
         if let (Some(dir), Some(page), true) = (record, page.as_mut(), pictured) {
@@ -299,6 +312,9 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
     } else {
         failures.collect::<Vec<_>>().into_iter().next()
     };
+    if let (Some(page), Some(_)) = (page.as_mut(), &frames) {
+        page.cut();
+    }
     let transcript = record.filter(|_| !transcript.is_empty()).and_then(|dir| {
         let path = dir.join("transcript.txt");
         fs::write(&path, &transcript).ok().map(|()| path)
@@ -311,24 +327,28 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
         },
         screenshots,
         transcript,
+        frames,
     }
 }
 
 type Captured = Option<(String, String)>;
 
-fn on_page(
-    step: &Step,
+fn open<'a>(
     target: &Target<'_>,
     browser: &dyn Browser,
-    page: &mut Option<Box<dyn Page>>,
-) -> std::result::Result<Captured, String> {
-    let url = target
+    page: &'a mut Option<Box<dyn Page>>,
+) -> std::result::Result<&'a mut Box<dyn Page>, String> {
+    target
         .url
         .ok_or("this flow opens a page, so the repository's config needs an [env] section with a url")?;
-    let page = match page {
-        Some(page) => page,
-        None => page.insert(browser.open()?),
-    };
+    match page {
+        Some(page) => Ok(page),
+        None => Ok(page.insert(browser.open()?)),
+    }
+}
+
+fn on_page(step: &Step, target: &Target<'_>, page: &mut Box<dyn Page>) -> std::result::Result<Captured, String> {
+    let url = target.url.unwrap_or_default();
     match step {
         Step::Visit { path } => page.visit(&format!("{}{path}", url.trim_end_matches('/'))).map(|()| None),
         Step::Click { target } => page.click(target).map(|()| None),

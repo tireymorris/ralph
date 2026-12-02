@@ -87,6 +87,15 @@ impl Page for FakePage {
         Ok(format!("text of {}", selector.unwrap_or("the page")))
     }
 
+    fn film(&mut self, frames: &Path) -> Result<(), String> {
+        fs::create_dir_all(frames).map_err(|error| error.to_string())?;
+        fs::write(frames.join("00001.jpg"), "frame").map_err(|error| error.to_string())
+    }
+
+    fn cut(&mut self) {
+        self.calls.borrow_mut().push("cut".into());
+    }
+
     fn screenshot(&mut self) -> Result<Vec<u8>, String> {
         Ok(format!("picture after {} calls", self.calls.borrow().len()).into_bytes())
     }
@@ -193,7 +202,8 @@ fn recording_a_flow_saves_a_picture_after_every_step_that_changes_the_page() {
     let dir = tempfile::tempdir().unwrap();
     let shots = dir.path().join("demo");
 
-    let recording = flow::record(&flow(TODOS), &target(dir.path()), &FakeBrowser::default(), &shots);
+    let browser = FakeBrowser::default();
+    let recording = flow::record(&flow(TODOS), &target(dir.path()), &browser, &shots);
 
     assert_eq!(recording.replay.failure, None);
     let names: Vec<String> = recording
@@ -204,6 +214,11 @@ fn recording_a_flow_saves_a_picture_after_every_step_that_changes_the_page() {
     assert_eq!(names, ["01-visit.png", "02-fill.png", "03-click.png", "04-wait-for.png"]);
     assert_eq!(fs::read_to_string(&recording.screenshots[2]).unwrap(), "picture after 3 calls");
     assert_eq!(recording.transcript, None);
+    assert!(
+        recording.frames.unwrap().join("00001.jpg").exists(),
+        "the page is filmed from the first step"
+    );
+    assert_eq!(browser.calls.borrow().last().map(String::as_str), Some("cut"));
 }
 
 #[test]
@@ -217,6 +232,7 @@ fn recording_a_flow_of_commands_saves_what_each_one_printed() {
     assert!(transcript.starts_with("$ echo hello\nhello\n"), "{transcript}");
     assert!(transcript.contains("not found"), "{transcript}");
     assert!(recording.screenshots.is_empty());
+    assert_eq!(recording.frames, None);
     assert_eq!(recording.replay.failure.unwrap().step, 2);
 }
 

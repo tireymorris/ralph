@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ralph_core::chrome::Chrome;
 use ralph_core::flow::{self, Browser, Target};
+use ralph_core::video;
 
 const PAGE: &str = r#"<!doctype html>
 <html><body>
@@ -91,6 +92,38 @@ snapshot = "about"
     assert_eq!(replay.failure, None);
     let texts: Vec<&str> = replay.snapshots.iter().map(|snapshot| snapshot.text.trim()).collect();
     assert_eq!(texts, ["Buy milk", "We make lists."]);
+}
+
+#[test]
+fn a_recorded_flow_is_filmed_and_made_into_a_video() {
+    let Some(chrome) = chrome() else { return };
+    let url = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let flow = flow::parse(
+        "about",
+        "[[step]]\nvisit = \"/\"\n[[step]]\nclick = \"About us\"\n[[step]]\nwait_for = \"We make lists.\"\n",
+    )
+    .unwrap();
+    let target = Target {
+        url: Some(&url),
+        dir: dir.path(),
+        vars: Vec::new(),
+    };
+
+    let recording = flow::record(&flow, &target, &chrome, &dir.path().join("demo"));
+
+    assert_eq!(recording.replay.failure, None);
+    assert_eq!(recording.screenshots.len(), 3);
+    let frames = recording.frames.unwrap();
+    assert!(std::fs::read_dir(&frames).unwrap().count() >= video::CLOSING_FRAMES);
+    assert_eq!(
+        video::assemble(&frames, &dir.path().join("out.mp4"), "no-such-encoder").unwrap(),
+        None
+    );
+    match video::assemble(&frames, &dir.path().join("about.mp4"), video::ENCODER).unwrap() {
+        Some(made) => assert_eq!(&std::fs::read(made).unwrap()[4..8], b"ftyp"),
+        None => eprintln!("skipped: ffmpeg is not installed"),
+    }
 }
 
 #[test]
