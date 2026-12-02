@@ -107,10 +107,12 @@ fn the_screens_a_person_sees_from_an_empty_repository_to_a_built_stack() {
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     shoot(&app, "07-completed-stack");
 
-    app.update(Message::TabSelected(Tab::Agents));
-    shoot(&app, "08-agents");
-    app.update(Message::FragmentSelected("implement".into()));
-    shoot(&app, "12-agent-instructions");
+    app.update(Message::TabSelected(Tab::Steps));
+    shoot(&app, "08-steps");
+    app.update(Message::StepSelected(7));
+    shoot(&app, "12-step-check");
+    app.update(Message::StepSelected(1));
+    shoot(&app, "19-step-agent");
     app.update(Message::TabSelected(Tab::Repository));
     shoot(&app, "13-settings-before-setup");
     app.update(Message::NewPressed);

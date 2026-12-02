@@ -7,6 +7,7 @@ use iced::widget::{
 };
 use iced::{Background, Border, Center, Color, ContentFit, Element, Fill, FillPortion, Font, Padding, Theme, theme};
 use ralph_core::fragments::FragmentSource;
+use ralph_core::pipeline::RawPhase;
 use ralph_core::present;
 use ralph_core::state::{RunState, Waiting};
 
@@ -34,7 +35,7 @@ const LONG_NOTE: usize = 24;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
 const PAGE_WIDTH: f32 = 720.0;
-const AGENTS_WIDTH: f32 = 280.0;
+const STEPS_WIDTH: f32 = 300.0;
 const SHARED: &str = "Shared: ";
 
 pub fn theme() -> Theme {
@@ -60,7 +61,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (Tab::Runs, Some(state)) => run_view(app, state),
         (Tab::Runs | Tab::New, _) => new_page(app),
         (Tab::Repository, _) => settings_page(app),
-        (Tab::Agents, _) => agents_page(app),
+        (Tab::Steps, _) => steps_page(app),
     };
     row![sidebar(app), container(page).padding(inset).width(Fill).height(Fill)].into()
 }
@@ -147,7 +148,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         new,
         heading("Changes"),
         runs,
-        column![place("Settings", Tab::Repository), place("Agents", Tab::Agents)].spacing(2),
+        column![place("Settings", Tab::Repository), place("Steps", Tab::Steps)].spacing(2),
     ]
     .spacing(14);
     container(content)
@@ -679,112 +680,277 @@ fn settings_page<'a>(app: &'a App) -> Element<'a, Message> {
             "The commands a change has to pass, found in this repository.",
             pairs(app.profile_lines(), true).into()
         ),
-        section(
-            "Steps",
-            "What every change goes through, in order.",
-            pairs(app.pipeline_lines(), false).into()
-        ),
     ]
     .spacing(12)
     .max_width(PAGE_WIDTH);
     scroll(container(page).center_x(Fill)).height(Fill).into()
 }
 
-fn agents_page(app: &App) -> Element<'_, Message> {
+fn kind_look(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "agent" => ("Agent", "An agent follows the instructions below."),
+        "ask" => (
+            "Questions",
+            "Asks you about anything it can't work out, then waits for your answers.",
+        ),
+        "prototype" => ("Prototype", "Builds a throwaway prototype when the design has a user interface."),
+        "slices" => ("Slices", "Splits the work into slices, one pull request each."),
+        "gate" => ("Check", "Runs the repository's commands and sends a wrong result back to an agent."),
+        "review" => ("Review", "An agent reviews the change and another fixes what it finds."),
+        "verify" => ("Flows", "Starts your app and replays every flow, with the change and without it."),
+        "demo" => ("Demo", "Records a demo of the flows this change added or changed."),
+        "publish" => ("Pull requests", "Pushes the branches and opens draft pull requests."),
+        _ => ("Step", ""),
+    }
+}
+
+fn steps_page(app: &App) -> Element<'_, Message> {
     let viewed = app.viewed_fragment();
-    let entry = |info: &'_ ralph_core::fragments::FragmentInfo| -> Element<'_, Message> {
-        let selected = viewed.is_some_and(|viewed| viewed.name == info.name);
-        let title = info.title.strip_prefix(SHARED).unwrap_or(&info.title).to_owned();
-        let mut line = row![text(title).size(13).width(Fill)].spacing(8).align_y(Center);
-        if info.source != FragmentSource::Builtin {
+    let titled = |name: &str| {
+        let known = app.fragment_rows().iter().find(|info| info.name == name);
+        known.map_or_else(
+            || name.to_owned(),
+            |info| info.title.strip_prefix(SHARED).unwrap_or(&info.title).to_owned(),
+        )
+    };
+    let instructions = |name: &str, inset: f32| -> Element<'_, Message> {
+        let selected = app.step_index().is_none() && viewed.is_some_and(|viewed| viewed.name == name);
+        let edited = app
+            .fragment_rows()
+            .iter()
+            .any(|info| info.name == name && info.source != FragmentSource::Builtin);
+        let mut line = row![text(titled(name)).size(12).width(Fill)].spacing(8).align_y(Center);
+        if edited {
             line = line.push(pill("edited", ACCENT));
         }
-        button(line)
-            .width(Fill)
-            .padding([7, 10])
-            .style(move |_, status| toggle(selected, status))
-            .on_press(Message::FragmentSelected(info.name.clone()))
-            .into()
+        container(
+            button(line)
+                .width(Fill)
+                .padding([5, 10])
+                .style(move |_, status| toggle(selected, status))
+                .on_press(Message::FragmentSelected(name.to_owned())),
+        )
+        .padding(Padding::ZERO.left(inset))
+        .into()
     };
-    let (shared, agents): (Vec<_>, Vec<_>) = app.fragment_rows().iter().partition(|info| info.title.starts_with(SHARED));
-    let list = column![
-        heading("Agents"),
-        Column::with_children(agents.into_iter().map(entry)).spacing(2),
-        heading("Shared by several agents"),
-        Column::with_children(shared.into_iter().map(entry)).spacing(2),
+    let mut used: Vec<&str> = Vec::new();
+    let mut list = column![heading("Steps, in order")].spacing(2);
+    for (index, step) in app.step_rows().iter().enumerate() {
+        let selected = app.step_index() == Some(index);
+        let (kind, _) = kind_look(&step.kind);
+        let note = if step.per_slice == Some(true) {
+            format!("{kind}, each slice")
+        } else {
+            kind.to_owned()
+        };
+        let line = row![
+            text(format!("{}", index + 1)).size(11).color(FAINT).width(18),
+            text(step.name.as_str()).size(13).width(Fill),
+            text(note).size(11).color(FAINT)
+        ]
+        .spacing(6)
+        .align_y(Center);
+        list = list.push(
+            button(line)
+                .width(Fill)
+                .padding([7, 10])
+                .style(move |_, status| toggle(selected, status))
+                .on_press(Message::StepSelected(index)),
+        );
+        used.extend(step.prompt.as_deref());
+        for helper in step.helpers() {
+            used.push(helper);
+            list = list.push(instructions(helper, 24.0));
+        }
+    }
+    let adds = app.addable().into_iter().map(|kind| {
+        button(text(kind_look(kind).0).size(12))
+            .padding([5, 10])
+            .style(|_, status| outline(INK, status))
+            .on_press(Message::StepAdded(kind))
+            .into()
+    });
+    let (shared, rest): (Vec<_>, Vec<_>) = app.fragment_rows().iter().partition(|info| info.title.starts_with(SHARED));
+    let other: Vec<_> = rest.into_iter().filter(|info| !used.contains(&info.name.as_str())).collect();
+    let mut list = column![
+        list,
+        heading("Add a step"),
+        Row::with_children(adds).spacing(6).wrap().vertical_spacing(6),
+        heading("Shared by several steps"),
+        Column::with_children(shared.into_iter().map(|info| instructions(&info.name, 0.0))).spacing(2),
     ]
     .spacing(10);
+    if !other.is_empty() {
+        list = list
+            .push(heading("Other instructions"))
+            .push(Column::with_children(other.into_iter().map(|info| instructions(&info.name, 0.0))).spacing(2));
+    }
+    if app.customised() {
+        list = list.push(
+            button(text("Use the standard steps").size(12))
+                .padding([6, 10])
+                .style(|_, status| outline(INK, status))
+                .on_press(Message::StepsResetPressed),
+        );
+    }
 
-    let body: Element<'_, Message> = match viewed {
-        Some(viewed) => {
-            let source = match viewed.source {
-                FragmentSource::Builtin => "Built in. Save a change and it applies to this repository only.",
-                FragmentSource::User => "Yours, from ~/.config/ralph/fragments. Saving here applies to this repository only.",
-                FragmentSource::Repo => "Changed for this repository (.ralph/fragments). Commit the file to share it.",
-            };
-            let mut save = button(text("Save").size(14))
-                .padding([9, 18])
-                .style(|_, status| solid(ACCENT, status));
-            if app.edited() {
-                save = save.on_press(Message::FragmentSavePressed);
-            }
-            let mut actions = row![].spacing(8).align_y(Center);
-            let status = app.error().map(|error| (error, BAD)).or(app.notice().map(|notice| (notice, GOOD)));
-            actions = match status {
-                Some((message, color)) => actions.push(text(message.to_owned()).size(12).color(color).width(Fill)),
-                None => actions.push(space::horizontal()),
-            };
-            if app.can_reset() {
-                actions = actions.push(
-                    button(text("Use the built-in instructions").size(14))
-                        .padding([9, 14])
-                        .style(|_, status| outline(INK, status))
-                        .on_press(Message::FragmentResetPressed),
-                );
-            }
-            let editor = text_editor(app.editor())
-                .on_action(Message::FragmentEdited)
-                .font(Font::MONOSPACE)
-                .size(12)
-                .padding(12)
-                .height(Fill)
-                .style(|_, status| text_editor::Style {
-                    background: CANVAS.into(),
-                    border: Border {
-                        color: if matches!(status, text_editor::Status::Focused { .. }) { ACCENT } else { LINE },
-                        width: 1.0,
-                        radius: 8.0.into(),
+    let mut body = column![].spacing(12);
+    if let Some(step) = app.step() {
+        body = body.push(step_form(step));
+    }
+    if let Some(viewed) = viewed {
+        let source = match viewed.source {
+            FragmentSource::Builtin => "Built in. Save a change and it applies to this repository only.",
+            FragmentSource::User => "Yours, from ~/.config/ralph/fragments. Saving here applies to this repository only.",
+            FragmentSource::Repo => "Changed for this repository (.ralph/fragments). Commit the file to share it.",
+        };
+        let title = if app.step().is_some() {
+            "Instructions".to_owned()
+        } else {
+            viewed.title.clone()
+        };
+        let size = if app.step().is_some() { 14 } else { 18 };
+        let editor = text_editor(app.editor())
+            .on_action(Message::FragmentEdited)
+            .font(Font::MONOSPACE)
+            .size(12)
+            .padding(12)
+            .height(Fill)
+            .style(|_, status| text_editor::Style {
+                background: CANVAS.into(),
+                border: Border {
+                    color: if matches!(status, text_editor::Status::Focused { .. }) {
+                        ACCENT
+                    } else {
+                        LINE
                     },
-                    placeholder: MUTED,
-                    value: INK,
-                    selection: tint(ACCENT),
-                });
-            column![
-                column![text(viewed.title.as_str()).size(18), text(source).size(12).color(FAINT)].spacing(4),
-                editor,
-                actions.push(save),
-            ]
-            .spacing(12)
-            .into()
-        }
-        None => container(
-            column![
-                text("What each agent is told").size(18),
-                text("Ralph hands each step to an agent with written instructions. Pick one to read it, change it to fit how your team works, and save. Words in {{ braces }} are filled in by Ralph for each change.")
-                    .size(13)
-                    .color(MUTED)
-                    .align_x(Center),
-            ]
-            .spacing(8)
-            .align_x(Center)
-            .max_width(460),
-        )
-        .center(Fill)
-        .into(),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                placeholder: MUTED,
+                value: INK,
+                selection: tint(ACCENT),
+            });
+        body = body
+            .push(column![text(title).size(size), text(source).size(12).color(FAINT)].spacing(4))
+            .push(editor);
+    } else if app.step().is_some() {
+        body = body.push(space::vertical());
+    }
+    if app.step().is_none() && viewed.is_none() {
+        let intro = column![
+            text("What every change goes through").size(18),
+            text("Each step is an agent with written instructions, or a check Ralph runs itself. Pick one to rename it, change what it is told or how it behaves; add, remove and reorder them to fit how your team works. Words in {{ braces }} are filled in by Ralph for each change.")
+                .size(13)
+                .color(MUTED)
+                .align_x(Center),
+        ]
+        .spacing(8)
+        .align_x(Center)
+        .max_width(480);
+        body = body.push(container(intro).center(Fill));
+    }
+    let mut save = button(text("Save").size(14))
+        .padding([9, 18])
+        .style(|_, status| solid(ACCENT, status));
+    if app.edited() || app.steps_changed() {
+        save = save.on_press(Message::FragmentSavePressed);
+    }
+    let mut actions = row![].spacing(8).align_y(Center);
+    let unsaved = app.steps_changed().then_some(("Not saved yet.", WARN));
+    let status = app
+        .error()
+        .map(|error| (error, BAD))
+        .or(app.notice().map(|notice| (notice, GOOD)))
+        .or(unsaved);
+    actions = match status {
+        Some((message, color)) => actions.push(text(message.to_owned()).size(12).color(color).width(Fill)),
+        None => actions.push(space::horizontal()),
     };
-    row![scroll(list).width(AGENTS_WIDTH).height(Fill), card(body).height(Fill)]
+    if app.can_reset() {
+        actions = actions.push(
+            button(text("Use the built-in instructions").size(14))
+                .padding([9, 14])
+                .style(|_, status| outline(INK, status))
+                .on_press(Message::FragmentResetPressed),
+        );
+    }
+    body = body.push(actions.push(save));
+    row![scroll(list).width(STEPS_WIDTH).height(Fill), card(body).height(Fill)]
         .spacing(16)
         .into()
+}
+
+fn step_form(step: &RawPhase) -> Element<'_, Message> {
+    let (kind, about) = kind_look(&step.kind);
+    let act = |label: &'static str, color: Color, message: Message| {
+        button(text(label).size(12))
+            .padding([6, 10])
+            .style(move |_, status| outline(color, status))
+            .on_press(message)
+    };
+    let name = text_input("step-name", &step.name)
+        .on_input(Message::StepRenamed)
+        .padding(8)
+        .size(15)
+        .width(240)
+        .style(field);
+    let top = row![
+        name,
+        pill(kind, ACCENT),
+        space::horizontal(),
+        act("Move up", INK, Message::StepMoved(true)),
+        act("Move down", INK, Message::StepMoved(false)),
+        act("Remove", BAD, Message::StepRemoved),
+    ]
+    .spacing(8)
+    .align_y(Center);
+    let option = |label: &'static str, on: bool, toggled: fn(bool) -> Message| {
+        checkbox(on).label(label).size(16).text_size(13).style(tick).on_toggle(toggled)
+    };
+    let labelled =
+        |label: &'static str, input: Element<'static, Message>| row![text(label).size(13).color(MUTED), input].spacing(8).align_y(Center);
+    let mut options = row![].spacing(20).align_y(Center);
+    let kind = step.kind.as_str();
+    let approves = matches!(kind, "prototype" | "slices" | "verify" | "publish") || (kind == "agent" && step.produces.is_some());
+    if approves {
+        options = options.push(option(
+            "Wait for my approval",
+            step.approve.unwrap_or(false),
+            Message::StepApproveToggled,
+        ));
+    }
+    if matches!(kind, "gate" | "review") || (kind == "agent" && step.produces.is_none()) {
+        options = options.push(option(
+            "Repeat for each slice",
+            step.per_slice == Some(true),
+            Message::StepPerSliceToggled,
+        ));
+    }
+    if kind == "gate" {
+        let commands = step.commands.clone().unwrap_or_default().join(", ");
+        let input = text_input("format, lint, test", &commands)
+            .on_input(Message::StepCommandsChanged)
+            .padding(7)
+            .width(200)
+            .style(field);
+        options = options.push(labelled("Runs", input.into()));
+    }
+    let tries = match kind {
+        "review" => Some(("Rounds", step.rounds)),
+        "gate" | "verify" if step.fix.is_some() => Some(("Tries", step.attempts)),
+        _ => None,
+    };
+    if let Some((label, tries)) = tries {
+        let shown = tries.map(|tries| tries.to_string()).unwrap_or_default();
+        let input = text_input("3", &shown)
+            .on_input(Message::StepTriesChanged)
+            .padding(7)
+            .width(48)
+            .style(field);
+        options = options.push(labelled(label, input.into()));
+    }
+    column![top, text(about).size(13).color(MUTED), options].spacing(10).into()
 }
 
 fn age(at_ms: u64) -> String {

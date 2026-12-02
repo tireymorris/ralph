@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::command::{Command, Outcome};
-use crate::config::{EnvConfig, RepoConfig};
+use crate::config::{self, EnvConfig, RepoConfig};
 use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
 use crate::flow::{self, Flow};
 use crate::fragments::{self, Fragments};
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Phase, Pipeline, RawPhase};
 use crate::profile::Profile;
 use crate::runner::Runner;
 use crate::state::{RunState, RunSummary, Status, Waiting};
@@ -140,9 +140,36 @@ impl Engine {
                 fragments::reset(&self.workspace.repo, &name)?;
                 Ok(Outcome::FragmentReset { name })
             }
+            Command::SavePipeline { steps } => self.save_pipeline(&steps),
+            Command::ResetPipeline => self.save_pipeline(&[]),
             Command::Steer { run, note } => self.steer(run, note.trim()),
             Command::FollowUp { run, feedback } => self.follow_up(run, feedback.trim()),
         }
+    }
+
+    pub fn steps(&self) -> Result<Vec<RawPhase>> {
+        Ok(self.pipeline()?.phases.iter().map(Phase::to_raw).collect())
+    }
+
+    fn save_pipeline(&self, steps: &[RawPhase]) -> Result<Outcome> {
+        let repo = &self.workspace.repo;
+        let path = config::config_path(repo);
+        let setup = self.workspace.setup()?;
+        if !steps.is_empty() {
+            Pipeline::resolve(steps, &setup.profile, &self.fragments()?, &path)?;
+        }
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let invalid = |message: String| Error::Config {
+            path: path.clone(),
+            message,
+        };
+        let merged = config::with_pipeline(&existing, steps).map_err(|error| invalid(error.to_string()))?;
+        toml::from_str::<RepoConfig>(&merged).map_err(|error| invalid(error.to_string()))?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(Error::io(dir))?;
+        }
+        std::fs::write(&path, merged).map_err(Error::io(&path))?;
+        Ok(Outcome::PipelineSaved)
     }
 
     pub fn profile(&self) -> Result<Profile> {

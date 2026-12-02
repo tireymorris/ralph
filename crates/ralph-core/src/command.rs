@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::id::RunId;
+use crate::pipeline::RawPhase;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -14,6 +15,8 @@ pub enum Command {
     SetUp { hint: String, auto: bool },
     SaveFragment { name: String, text: String },
     ResetFragment { name: String },
+    SavePipeline { steps: Vec<RawPhase> },
+    ResetPipeline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub enum Capability {
     ShowFragment,
     SaveFragment,
     ResetFragment,
+    SavePipeline,
+    ResetPipeline,
     ShowPipeline,
     ShowEnvironment,
     ListFlows,
@@ -45,7 +50,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 24] = [
+    pub const ALL: [Capability; 26] = [
         Capability::StartRun,
         Capability::CancelRun,
         Capability::AnswerQuestions,
@@ -64,6 +69,8 @@ impl Capability {
         Capability::ShowFragment,
         Capability::SaveFragment,
         Capability::ResetFragment,
+        Capability::SavePipeline,
+        Capability::ResetPipeline,
         Capability::ShowPipeline,
         Capability::ShowEnvironment,
         Capability::ListFlows,
@@ -86,6 +93,8 @@ impl Command {
             Command::SetUp { .. } => Capability::SetUp,
             Command::SaveFragment { .. } => Capability::SaveFragment,
             Command::ResetFragment { .. } => Capability::ResetFragment,
+            Command::SavePipeline { .. } => Capability::SavePipeline,
+            Command::ResetPipeline => Capability::ResetPipeline,
         }
     }
 }
@@ -102,4 +111,5 @@ pub enum Outcome {
     FollowUpStarted { run: RunId },
     FragmentSaved { name: String },
     FragmentReset { name: String },
+    PipelineSaved,
 }

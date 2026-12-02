@@ -5,19 +5,35 @@ use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::fragments::{FragmentDetail, FragmentInfo, FragmentSource};
 use ralph_core::id::RunId;
+use ralph_core::pipeline::{Pipeline, RawPhase};
 use ralph_core::present;
 pub use ralph_core::present::{Entry, Section, Step, Tone};
 use ralph_core::state::{RunState, RunSummary, Waiting};
 
 const RECENTS: usize = 8;
 const SETUP_STEPS: [&str; 1] = ["setup"];
+const SINGLE_KINDS: [&str; 7] = ["ask", "prototype", "slices", "review", "verify", "demo", "publish"];
+const NEW_STEP: &str = "new-step";
+const NEW_CHECK: &str = "check";
+const STARTER: &str = "\
+You are working on a change inside a git worktree created for this task. Work only in the current directory.
+
+{% include \"task\" %}
+{% include \"repo-context\" %}
+
+Say here what this step should do.
+
+{% include \"conventions\" %}
+
+{% include \"commit-rules\" %}
+";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     New,
     Runs,
     Repository,
-    Agents,
+    Steps,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +61,16 @@ pub enum Message {
     RunSelected(RunId),
     FragmentSelected(String),
     TabSelected(Tab),
+    StepSelected(usize),
+    StepRenamed(String),
+    StepApproveToggled(bool),
+    StepPerSliceToggled(bool),
+    StepCommandsChanged(String),
+    StepTriesChanged(String),
+    StepMoved(bool),
+    StepRemoved,
+    StepAdded(&'static str),
+    StepsResetPressed,
     ShotSelected(usize),
     ShotStepped(bool),
     PlayToggled,
@@ -70,6 +96,9 @@ pub struct Shot {
 }
 
 pub struct App {
+    steps: Vec<RawPhase>,
+    saved_steps: Vec<RawPhase>,
+    step: Option<usize>,
     shot: usize,
     playing: bool,
     transcript: Option<(PathBuf, String)>,
@@ -114,6 +143,9 @@ impl App {
         let listed = recents_file.as_ref().and_then(|file| std::fs::read_to_string(file).ok());
         let recents = listed.unwrap_or_default().lines().map(PathBuf::from).collect();
         let mut app = Self {
+            steps: Vec::new(),
+            saved_steps: Vec::new(),
+            step: None,
             shot: 0,
             playing: false,
             transcript: None,
@@ -153,6 +185,9 @@ impl App {
         self.log.clear();
         self.next_seq = 0;
         self.viewed = None;
+        self.step = None;
+        self.steps.clear();
+        self.saved_steps.clear();
         self.tab = Tab::New;
         self.error = None;
         self.notice = None;
@@ -204,12 +239,158 @@ impl App {
         self.viewed.as_ref().is_some_and(|viewed| viewed.source == FragmentSource::Repo)
     }
 
+    pub fn step_rows(&self) -> &[RawPhase] {
+        &self.steps
+    }
+
+    pub fn step(&self) -> Option<&RawPhase> {
+        self.step.and_then(|index| self.steps.get(index))
+    }
+
+    pub fn step_index(&self) -> Option<usize> {
+        self.step
+    }
+
+    pub fn steps_changed(&self) -> bool {
+        self.steps != self.saved_steps
+    }
+
+    pub fn customised(&self) -> bool {
+        let standard: Vec<RawPhase> = Pipeline::standard().phases.iter().map(|phase| phase.to_raw()).collect();
+        self.saved_steps != standard
+    }
+
+    pub fn addable(&self) -> Vec<&'static str> {
+        let missing = SINGLE_KINDS
+            .into_iter()
+            .filter(|kind| self.steps.iter().all(|step| step.kind != *kind));
+        ["agent", "gate"].into_iter().chain(missing).collect()
+    }
+
+    fn known(&self, fragment: &str) -> bool {
+        self.fragment_rows.iter().any(|info| info.name == fragment)
+    }
+
+    fn select_step(&mut self, index: usize) {
+        let Some(step) = self.steps.get(index).cloned() else { return };
+        self.step = Some(index);
+        self.tab = Tab::Steps;
+        self.notice = None;
+        match step.prompt {
+            Some(prompt) if self.known(&prompt) => self.view_fragment(&prompt),
+            Some(prompt) => {
+                self.editor = text_editor::Content::with_text(STARTER);
+                self.viewed = Some(FragmentDetail {
+                    title: prompt.clone(),
+                    name: prompt,
+                    source: FragmentSource::Builtin,
+                    text: String::new(),
+                });
+            }
+            None => self.viewed = None,
+        }
+    }
+
+    fn edit_step(&mut self, change: impl FnOnce(&mut RawPhase)) {
+        if let Some(step) = self.step.and_then(|index| self.steps.get_mut(index)) {
+            change(step);
+            self.notice = None;
+        }
+    }
+
+    fn rename_step(&mut self, name: &str) {
+        let name: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' })
+            .collect();
+        let Some(old) = self.step().map(|step| step.name.clone()) else {
+            return;
+        };
+        let follows = self.step().is_some_and(|step| step.prompt.as_ref() == Some(&old)) && !self.known(&old);
+        self.edit_step(|step| {
+            step.name = name.clone();
+            if follows {
+                step.prompt = Some(name.clone());
+            }
+        });
+        if let Some(viewed) = self.viewed.as_mut().filter(|_| follows) {
+            viewed.name = name.clone();
+            viewed.title = name;
+        }
+    }
+
+    fn add_step(&mut self, kind: &'static str) {
+        let unused = |base: &str| {
+            let taken = |name: &str| self.steps.iter().any(|step| step.name == name);
+            let numbered = (2..).map(|n| format!("{base}-{n}"));
+            std::iter::once(base.to_owned())
+                .chain(numbered)
+                .find(|name| !taken(name))
+                .unwrap_or_default()
+        };
+        let beside = self.step().and_then(|step| step.per_slice);
+        let step = match kind {
+            "agent" => {
+                let name = unused(NEW_STEP);
+                RawPhase {
+                    prompt: Some(name.clone()),
+                    name,
+                    kind: kind.to_owned(),
+                    per_slice: beside,
+                    ..RawPhase::default()
+                }
+            }
+            "gate" => RawPhase {
+                name: unused(NEW_CHECK),
+                kind: kind.to_owned(),
+                commands: Some(vec!["test".to_owned()]),
+                skip_missing: Some(true),
+                fix: Some("fix".to_owned()),
+                per_slice: beside,
+                ..RawPhase::default()
+            },
+            _ => {
+                let standard = Pipeline::standard();
+                let Some(phase) = standard.phases.iter().find(|phase| phase.kind.label() == kind) else {
+                    return;
+                };
+                let mut step = phase.to_raw();
+                step.name = unused(&step.name);
+                step
+            }
+        };
+        let at = self.step.map_or(self.steps.len(), |index| (index + 1).min(self.steps.len()));
+        self.steps.insert(at, step);
+        self.select_step(at);
+    }
+
+    fn save_steps(&mut self) {
+        if self.edited()
+            && let Some(name) = self.viewed.as_ref().map(|viewed| viewed.name.clone())
+        {
+            let text = self.editor.text();
+            if self.dispatch(Command::SaveFragment { name: name.clone(), text }).is_none() {
+                return;
+            }
+            self.view_fragment(&name);
+        }
+        if self.steps_changed() {
+            let steps = self.steps.clone();
+            if self.dispatch(Command::SavePipeline { steps: steps.clone() }).is_none() {
+                return;
+            }
+            self.saved_steps = steps;
+        }
+        self.notice = Some("Saved for this repository. Later changes use it.".into());
+    }
+
     fn view_fragment(&mut self, name: &str) {
         match self.engine.fragments().and_then(|fragments| fragments.get(name)) {
             Ok(fragment) => {
                 self.editor = text_editor::Content::with_text(&fragment.text);
                 self.viewed = Some(fragment);
-                self.tab = Tab::Agents;
+                self.tab = Tab::Steps;
             }
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -288,20 +469,58 @@ impl App {
                 self.tab = Tab::Runs;
                 self.select(run);
             }
-            Message::FragmentSelected(name) => self.view_fragment(&name),
+            Message::FragmentSelected(name) => {
+                self.step = None;
+                self.view_fragment(&name);
+            }
+            Message::StepSelected(index) => self.select_step(index),
+            Message::StepRenamed(name) => self.rename_step(&name),
+            Message::StepApproveToggled(approve) => self.edit_step(|step| step.approve = Some(approve)),
+            Message::StepPerSliceToggled(each) => self.edit_step(|step| step.per_slice = each.then_some(true)),
+            Message::StepCommandsChanged(commands) => self.edit_step(|step| {
+                step.commands = Some(commands.split(',').map(|command| command.trim_start().to_owned()).collect());
+            }),
+            Message::StepTriesChanged(tries) => {
+                let tries = tries.trim().parse::<u32>().ok();
+                self.edit_step(|step| {
+                    if step.kind == "review" {
+                        step.rounds = tries;
+                    } else {
+                        step.attempts = tries;
+                    }
+                });
+            }
+            Message::StepMoved(up) => {
+                if let Some(index) = self.step {
+                    let other = if up { index.checked_sub(1) } else { Some(index + 1) };
+                    if let Some(other) = other.filter(|other| *other < self.steps.len()) {
+                        self.steps.swap(index, other);
+                        self.step = Some(other);
+                        self.notice = None;
+                    }
+                }
+            }
+            Message::StepRemoved => {
+                if let Some(index) = self.step.take().filter(|index| *index < self.steps.len()) {
+                    self.steps.remove(index);
+                    self.viewed = None;
+                    self.notice = None;
+                }
+            }
+            Message::StepAdded(kind) => self.add_step(kind),
+            Message::StepsResetPressed => {
+                if self.dispatch(Command::ResetPipeline).is_some() {
+                    self.steps = self.saved_steps.clone();
+                    self.step = None;
+                    self.viewed = None;
+                    self.notice = Some("Back to the standard steps.".into());
+                }
+            }
             Message::FragmentEdited(action) => {
                 self.notice = None;
                 self.editor.perform(action);
             }
-            Message::FragmentSavePressed => {
-                if let Some(name) = self.viewed.as_ref().map(|viewed| viewed.name.clone()) {
-                    let text = self.editor.text();
-                    if self.dispatch(Command::SaveFragment { name: name.clone(), text }).is_some() {
-                        self.view_fragment(&name);
-                        self.notice = Some("Saved for this repository. Later runs use it.".into());
-                    }
-                }
-            }
+            Message::FragmentSavePressed => self.save_steps(),
             Message::FragmentResetPressed => {
                 if let Some(name) = self.viewed.as_ref().map(|viewed| viewed.name.clone())
                     && self.dispatch(Command::ResetFragment { name: name.clone() }).is_some()
@@ -343,7 +562,7 @@ impl App {
             }
             Message::ShotStepped(forward) => {
                 self.playing = false;
-                self.step(forward);
+                self.advance(forward);
             }
             Message::PlayToggled => {
                 self.playing = !self.playing;
@@ -352,7 +571,7 @@ impl App {
                 }
             }
             Message::Beat => {
-                self.step(true);
+                self.advance(true);
                 self.playing = self.playing && self.shot + 1 < self.shots().len();
             }
             Message::Tick => self.refresh(),
@@ -494,7 +713,7 @@ impl App {
         self.transcript.as_ref().map(|(_, text)| text.as_str())
     }
 
-    fn step(&mut self, forward: bool) {
+    fn advance(&mut self, forward: bool) {
         let last = self.shots().len().saturating_sub(1);
         self.show(if forward {
             (self.shot + 1).min(last)
@@ -576,6 +795,12 @@ impl App {
         };
         if let Ok(fragments) = self.engine.fragments() {
             self.fragment_rows = fragments.list();
+        }
+        if let Ok(steps) = self.engine.steps() {
+            if !self.steps_changed() {
+                self.steps = steps.clone();
+            }
+            self.saved_steps = steps;
         }
         match self.engine.runs() {
             Ok(runs) => self.runs = runs,

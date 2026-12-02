@@ -35,7 +35,11 @@ Run `ralph`. It opens the repository you start it in, or the last one you used; 
 4. **Reply when it needs you.** A card appears: answer its questions, or read what it wrote and press **Approve** or **Request changes**.
 5. **Steer it.** **Send note** tells a working change something to keep in mind; the agent restarts its step with it. **Follow up** asks a finished change for more (one more slice and pull request) or picks a failed or stopped one back up where it left off. **Stop** ends one.
 
-**Settings** shows how Ralph starts your app, the flows it replays, the checks a change has to pass and the steps every change goes through. **Agents** lists the instructions each agent is given; pick one, edit it and save to change how Ralph works in this repository, or put the built-in instructions back.
+**Settings** shows how Ralph starts your app, the flows it replays and the checks a change has to pass.
+
+**Steps** is everything a change goes through, in order. Each step is an agent with written instructions or a check Ralph runs itself. Pick one to rename it, edit its instructions, choose whether it waits for your approval or repeats for each slice; add agents and checks, remove and reorder steps, and **Save**. Ralph refuses an order that cannot run and says why. **Use the standard steps** puts everything back.
+
+Prototypes and demos show inside the app: screenshots large with a filmstrip and Back / Play / Next, and the demo's transcript underneath.
 
 ## How a run works
 
@@ -60,7 +64,7 @@ Every slice is its own branch stacked on the one before. With **Don't stop for q
 
 Agents run through Claude Code by default. `RALPH_RUNNER` or `runner` in the config picks another: one you define under `[runners]`, or `mock`.
 
-Everything here is optional, and Set up and the Agents screen write the common parts for you. Without config Ralph detects commands for Rust, Go, Ruby, Node and Python, reads `CLAUDE.md` and `AGENTS.md`, and runs the steps above. Settings shows what a repository will get.
+Everything here is optional, and Set up and the Steps screen write the common parts for you. Without config Ralph detects commands for Rust, Go, Ruby, Node and Python, reads `CLAUDE.md` and `AGENTS.md`, and runs the steps above. Settings shows what a repository will get.
 
 `.ralph/config.toml`, checked in:
 
@@ -87,7 +91,7 @@ url = "http://localhost:{port}"
 pattern = 'Order #\d+'
 replace = "Order #<id>"
 
-[[pipeline]]                          # one or more of these replace the default pipeline
+[[pipeline]]                          # the Steps screen writes these; they replace the standard steps
 name = "checks"
 kind = "gate"                         # ask, agent, prototype, slices, gate, review, verify, demo, publish
 commands = ["format", "lint", "test"]
@@ -120,7 +124,7 @@ run = "bin/todos list"      # a shell command; needs no browser
 snapshot = "listed"
 ```
 
-Agent instructions are Jinja templates. Saving one on the Agents screen writes `.ralph/fragments/<name>.md`; commit it to share it. A file of the same name in `~/.config/ralph/fragments/` applies to every repository you open.
+Agent instructions are Jinja templates. Saving one on the Steps screen writes `.ralph/fragments/<name>.md`; commit it to share it. A file of the same name in `~/.config/ralph/fragments/` applies to every repository you open.
 
 ## Development
 

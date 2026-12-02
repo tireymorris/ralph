@@ -83,6 +83,32 @@ pub fn config_dir(repo: &Path) -> PathBuf {
     repo.join(".ralph")
 }
 
+pub fn with_pipeline(config: &str, steps: &[RawPhase]) -> std::result::Result<String, toml::ser::Error> {
+    #[derive(serde::Serialize)]
+    struct Tables<'a> {
+        pipeline: &'a [RawPhase],
+    }
+    let mut kept = Vec::new();
+    let mut inside = false;
+    for line in config.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            inside = trimmed == "[[pipeline]]";
+        }
+        if !inside {
+            kept.push(line);
+        }
+    }
+    let kept = kept.join("\n");
+    let kept = kept.trim_end();
+    if steps.is_empty() {
+        return Ok(if kept.is_empty() { String::new() } else { format!("{kept}\n") });
+    }
+    let tables = toml::to_string(&Tables { pipeline: steps })?;
+    let gap = if kept.is_empty() { "" } else { "\n\n" };
+    Ok(format!("{kept}{gap}{}\n", tables.trim_end()))
+}
+
 pub fn config_path(repo: &Path) -> PathBuf {
     config_dir(repo).join("config.toml")
 }

@@ -20,8 +20,8 @@ repository you last had open. Everything else happens in the window:
 
   New change   say what to build; Ralph asks, designs, builds test first and checks its work
   Changes      follow one, answer its questions, approve or send back what it shows you
-  Settings     let Ralph work out how to start your app, and see its flows, checks and steps
-  Agents       read and change the instructions each agent is given
+  Settings     let Ralph work out how to start your app, and see its flows and checks
+  Steps        rename, reorder, add and remove the steps, and change what each agent is told
 
   -h, --help      Print this help
   -V, --version   Print the version";

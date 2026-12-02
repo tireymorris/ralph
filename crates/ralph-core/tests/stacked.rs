@@ -184,7 +184,7 @@ fn per_slice_phases_are_validated() {
         "{slices}[[pipeline]]\nname = \"more\"\nkind = \"ask\"\nprompt = \"clarify\"\nper_slice = true\n"
     ));
 
-    assert!(no_slices.contains("needs a `slices` phase before it"), "{no_slices}");
+    assert!(no_slices.contains("needs a slices step before it"), "{no_slices}");
     assert!(split.contains("must come one after another"), "{split}");
     assert!(wrong_kind.contains("cannot run once per slice"), "{wrong_kind}");
 }

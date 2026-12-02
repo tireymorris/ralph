@@ -45,27 +45,106 @@ fn default_publish_command() -> Vec<String> {
     DEFAULT_PUBLISH_COMMAND.map(str::to_owned).to_vec()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawPhase {
     pub name: String,
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub produces: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub requires: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub approve: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_missing: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expect: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub when_changed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub triage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub demo_upload: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub per_slice: Option<bool>,
+}
+
+impl RawPhase {
+    pub fn helpers(&self) -> impl Iterator<Item = &String> {
+        self.fix.iter().chain(self.triage.iter())
+    }
+}
+
+impl Phase {
+    pub fn to_raw(&self) -> RawPhase {
+        let mut raw = RawPhase {
+            name: self.name.clone(),
+            kind: self.kind.label().to_owned(),
+            per_slice: self.per_slice.then_some(true),
+            ..RawPhase::default()
+        };
+        match &self.kind {
+            PhaseKind::Agent {
+                prompt,
+                produces,
+                requires,
+                approve,
+            } => {
+                raw.prompt = Some(prompt.clone());
+                raw.produces = produces.clone();
+                raw.requires = (!requires.is_empty()).then(|| requires.clone());
+                raw.approve = approve.then_some(true);
+            }
+            PhaseKind::Ask { prompt } => raw.prompt = Some(prompt.clone()),
+            PhaseKind::Slices { prompt, approve } | PhaseKind::Prototype { prompt, approve } => {
+                raw.prompt = Some(prompt.clone());
+                raw.approve = Some(*approve);
+            }
+            PhaseKind::Gate(gate) => {
+                raw.commands = Some(gate.commands.clone());
+                raw.skip_missing = gate.skip_missing.then_some(true);
+                raw.expect = (gate.expect == Expect::Fail).then(|| "fail".to_owned());
+                raw.attempts = gate.fix.as_ref().map(|_| gate.attempts);
+                raw.fix = gate.fix.clone();
+                raw.when_changed = gate.when_changed.then_some(true);
+            }
+            PhaseKind::Review { prompt, fix, rounds } => {
+                raw.prompt = Some(prompt.clone());
+                raw.fix = Some(fix.clone());
+                raw.rounds = Some(*rounds);
+            }
+            PhaseKind::Verify(verify) => {
+                raw.attempts = verify.fix.as_ref().map(|_| verify.attempts);
+                raw.fix = verify.fix.clone();
+                raw.triage = verify.triage.clone();
+                raw.approve = Some(verify.approve);
+            }
+            PhaseKind::Demo => {}
+            PhaseKind::Publish(publish) => {
+                raw.prompt = Some(publish.prompt.clone());
+                raw.approve = Some(publish.approve);
+                raw.remote = Some(publish.remote.clone());
+                raw.command = Some(publish.command.clone());
+                raw.demo_upload = publish.demo_upload.clone();
+            }
+        }
+        raw
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -169,7 +248,7 @@ impl Pipeline {
             message,
         };
         if raw.is_empty() {
-            return Ok(Self::default_pipeline());
+            return Ok(Self::standard());
         }
         let is_name = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         let mut names = BTreeSet::new();
@@ -179,21 +258,21 @@ impl Pipeline {
             let name = &phase.name;
             if !is_name(name) {
                 return Err(invalid(format!(
-                    "phase name {name:?} must use only letters, digits, dashes and underscores"
+                    "step name {name:?} must use only letters, digits, dashes and underscores"
                 )));
             }
             if !names.insert(name.as_str()) {
-                return Err(invalid(format!("phase {name:?} is defined more than once")));
+                return Err(invalid(format!("step {name:?} is defined more than once")));
             }
             let fragment = |kind: &str| {
                 let prompt = phase
                     .prompt
                     .clone()
-                    .ok_or_else(|| invalid(format!("phase {name:?}: {kind} phase needs `prompt`, the name of a fragment")))?;
+                    .ok_or_else(|| invalid(format!("step {name:?}: {kind} phase needs `prompt`, the name of a fragment")))?;
                 if fragments.contains(&prompt) {
                     Ok(prompt)
                 } else {
-                    Err(invalid(format!("phase {name:?}: there is no fragment named {prompt:?}")))
+                    Err(invalid(format!("step {name:?}: there is no fragment named {prompt:?}")))
                 }
             };
             let kind = match phase.kind.as_str() {
@@ -201,24 +280,24 @@ impl Pipeline {
                     let approve = phase.approve.unwrap_or(false);
                     if approve && phase.produces.is_none() {
                         return Err(invalid(format!(
-                            "phase {name:?}: `approve` needs `produces`, the name of what the agent writes for review"
+                            "step {name:?}: `approve` needs `produces`, the name of what the agent writes for review"
                         )));
                     }
                     let requires = phase.requires.clone().unwrap_or_default();
                     if !requires.is_empty() && phase.produces.is_none() {
                         return Err(invalid(format!(
-                            "phase {name:?}: `requires` needs `produces`, the name of what the agent writes"
+                            "step {name:?}: `requires` needs `produces`, the name of what the agent writes"
                         )));
                     }
                     if let Some(artifact) = &phase.produces {
                         if !is_name(artifact) {
                             return Err(invalid(format!(
-                                "phase {name:?}: `produces` {artifact:?} must use only letters, digits, dashes and underscores"
+                                "step {name:?}: `produces` {artifact:?} must use only letters, digits, dashes and underscores"
                             )));
                         }
                         if !artifacts.insert(artifact.clone()) {
                             return Err(invalid(format!(
-                                "phase {name:?}: {artifact:?} is already produced by an earlier phase"
+                                "step {name:?}: {artifact:?} is already produced by an earlier phase"
                             )));
                         }
                     }
@@ -231,7 +310,7 @@ impl Pipeline {
                 }
                 "ask" => {
                     if !artifacts.insert(name.clone()) {
-                        return Err(invalid(format!("phase {name:?}: {name:?} is already produced by an earlier phase")));
+                        return Err(invalid(format!("step {name:?}: {name:?} is already produced by an earlier phase")));
                     }
                     PhaseKind::Ask {
                         prompt: fragment("an ask")?,
@@ -242,14 +321,14 @@ impl Pipeline {
                         .commands
                         .clone()
                         .filter(|c| !c.is_empty())
-                        .ok_or_else(|| invalid(format!("phase {name:?}: a gate phase needs `commands`")))?;
+                        .ok_or_else(|| invalid(format!("step {name:?}: a gate phase needs `commands`")))?;
                     let skip_missing = phase.skip_missing.unwrap_or(false);
                     if let Some(missing) = commands
                         .iter()
                         .find(|command| !skip_missing && !profile.commands.contains_key(*command))
                     {
                         return Err(invalid(format!(
-                            "phase {name:?}: command {missing:?} is not defined; add it under [commands] or set skip_missing = true"
+                            "step {name:?}: command {missing:?} is not defined; add it under [commands] or set skip_missing = true"
                         )));
                     }
                     let expect = match phase.expect.as_deref() {
@@ -257,16 +336,16 @@ impl Pipeline {
                         Some("fail") => Expect::Fail,
                         Some(other) => {
                             return Err(invalid(format!(
-                                "phase {name:?}: `expect` is {other:?} but must be \"pass\" or \"fail\""
+                                "step {name:?}: `expect` is {other:?} but must be \"pass\" or \"fail\""
                             )));
                         }
                     };
                     if let Some(fix) = phase.fix.as_ref().filter(|fix| !fragments.contains(fix)) {
-                        return Err(invalid(format!("phase {name:?}: there is no fragment named {fix:?}")));
+                        return Err(invalid(format!("step {name:?}: there is no fragment named {fix:?}")));
                     }
                     if phase.attempts.is_some() && phase.fix.is_none() {
                         return Err(invalid(format!(
-                            "phase {name:?}: `attempts` needs `fix`, the fragment that sends a failure back to the agent"
+                            "step {name:?}: `attempts` needs `fix`, the fragment that sends a failure back to the agent"
                         )));
                     }
                     PhaseKind::Gate(Gate {
@@ -280,7 +359,7 @@ impl Pipeline {
                 }
                 "prototype" => {
                     if !artifacts.insert(PROTOTYPE.to_owned()) {
-                        return Err(invalid(format!("phase {name:?}: only one phase can build the prototype")));
+                        return Err(invalid(format!("step {name:?}: only one phase can build the prototype")));
                     }
                     PhaseKind::Prototype {
                         prompt: fragment("a prototype")?,
@@ -289,7 +368,7 @@ impl Pipeline {
                 }
                 "slices" => {
                     if !artifacts.insert(SLICES.to_owned()) {
-                        return Err(invalid(format!("phase {name:?}: only one phase can plan the slices")));
+                        return Err(invalid(format!("step {name:?}: only one phase can plan the slices")));
                     }
                     PhaseKind::Slices {
                         prompt: fragment("a slices")?,
@@ -300,14 +379,14 @@ impl Pipeline {
                     let prompt = fragment("a review")?;
                     let fix = phase.fix.clone().ok_or_else(|| {
                         invalid(format!(
-                            "phase {name:?}: a review phase needs `fix`, the fragment that sends the findings back to the agent"
+                            "step {name:?}: a review phase needs `fix`, the fragment that sends the findings back to the agent"
                         ))
                     })?;
                     if !fragments.contains(&fix) {
-                        return Err(invalid(format!("phase {name:?}: there is no fragment named {fix:?}")));
+                        return Err(invalid(format!("step {name:?}: there is no fragment named {fix:?}")));
                     }
                     if !artifacts.insert(name.clone()) {
-                        return Err(invalid(format!("phase {name:?}: {name:?} is already produced by an earlier phase")));
+                        return Err(invalid(format!("step {name:?}: {name:?} is already produced by an earlier phase")));
                     }
                     PhaseKind::Review {
                         prompt,
@@ -318,11 +397,11 @@ impl Pipeline {
                 "verify" => {
                     let named = [&phase.fix, &phase.triage];
                     if let Some(missing) = named.into_iter().flatten().find(|fragment| !fragments.contains(fragment)) {
-                        return Err(invalid(format!("phase {name:?}: there is no fragment named {missing:?}")));
+                        return Err(invalid(format!("step {name:?}: there is no fragment named {missing:?}")));
                     }
                     if phase.attempts.is_some() && phase.fix.is_none() {
                         return Err(invalid(format!(
-                            "phase {name:?}: `attempts` needs `fix`, the fragment that sends a failure back to the agent"
+                            "step {name:?}: `attempts` needs `fix`, the fragment that sends a failure back to the agent"
                         )));
                     }
                     PhaseKind::Verify(Verify {
@@ -336,7 +415,7 @@ impl Pipeline {
                 "publish" => {
                     let prompt = fragment("a publish")?;
                     if phase.command.as_ref().is_some_and(Vec::is_empty) {
-                        return Err(invalid(format!("phase {name:?}: `command` is empty")));
+                        return Err(invalid(format!("step {name:?}: `command` is empty")));
                     }
                     if phase
                         .demo_upload
@@ -344,11 +423,11 @@ impl Pipeline {
                         .is_some_and(|upload| !upload.iter().any(|arg| arg.contains("{file}")))
                     {
                         return Err(invalid(format!(
-                            "phase {name:?}: `demo_upload` must include {{file}}, where the path of the file to upload goes"
+                            "step {name:?}: `demo_upload` must include {{file}}, where the path of the file to upload goes"
                         )));
                     }
                     if !artifacts.insert(PULL_REQUEST.to_owned()) {
-                        return Err(invalid(format!("phase {name:?}: only one phase can publish")));
+                        return Err(invalid(format!("step {name:?}: only one phase can publish")));
                     }
                     PhaseKind::Publish(Publish {
                         prompt,
@@ -360,7 +439,7 @@ impl Pipeline {
                 }
                 other => {
                     return Err(invalid(format!(
-                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\", \"verify\", \"demo\" or \"publish\")"
+                        "step {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\", \"verify\", \"demo\" or \"publish\")"
                     )));
                 }
             };
@@ -371,15 +450,17 @@ impl Pipeline {
                     PhaseKind::Agent { produces: None, .. } | PhaseKind::Gate(_) | PhaseKind::Review { .. }
                 ) {
                     return Err(invalid(format!(
-                        "phase {name:?}: this phase cannot run once per slice; only agent phases that produce nothing, gates and reviews can"
+                        "step {name:?}: this step cannot run once per slice; only agents that write nothing, checks and reviews can"
                     )));
                 }
                 if !artifacts.contains(SLICES) {
-                    return Err(invalid(format!("phase {name:?}: `per_slice` needs a `slices` phase before it")));
+                    return Err(invalid(format!(
+                        "step {name:?}: a step that repeats for each slice needs a slices step before it"
+                    )));
                 }
                 if phases.iter().any(|earlier: &Phase| earlier.per_slice) && phases.last().is_some_and(|last| !last.per_slice) {
                     return Err(invalid(format!(
-                        "phase {name:?}: phases with `per_slice` must come one after another"
+                        "step {name:?}: steps that repeat for each slice must come one after another"
                     )));
                 }
             }
@@ -392,7 +473,7 @@ impl Pipeline {
         Ok(Self { phases })
     }
 
-    fn default_pipeline() -> Self {
+    pub fn standard() -> Self {
         let phase = |name: &str, kind| Phase {
             name: name.to_owned(),
             per_slice: PER_SLICE.contains(&name),

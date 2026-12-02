@@ -164,11 +164,12 @@ fn the_repo_profile_is_shown_and_config_mistakes_are_reported() {
 }
 
 #[test]
-fn agents_are_listed_by_what_they_do_and_their_instructions_can_be_changed_and_put_back() {
+fn instructions_are_listed_with_the_steps_and_can_be_changed_and_put_back() {
     let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
-    app.update(Message::TabSelected(Tab::Agents));
-    assert!(shows(&app, "Implementing") && shows(&app, "Test-first rules") && !shows(&app, "edited"));
+    app.update(Message::TabSelected(Tab::Steps));
+    assert!(shows(&app, "implement") && shows(&app, "Fixing failed checks") && shows(&app, "Test-first rules"));
+    assert!(!shows(&app, "edited"));
 
     app.update(Message::FragmentSelected("tdd".into()));
     assert!(shows(&app, "Shared: Test-first rules"));
@@ -190,6 +191,58 @@ fn agents_are_listed_by_what_they_do_and_their_instructions_can_be_changed_and_p
 
     assert!(!dir.path().join(".ralph/fragments/tdd.md").exists());
     assert!(!shows(&app, "edited") && !app.editor().text().contains("Our tdd rules."));
+}
+
+#[test]
+fn a_step_is_renamed_given_its_own_instructions_reordered_and_the_standard_steps_come_back() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    app.update(Message::TabSelected(Tab::Steps));
+    assert!(!app.customised() && !shows(&app, "Use the standard steps"));
+
+    app.update(Message::StepSelected(1));
+    assert!(shows(&app, "Wait for my approval") && shows(&app, "Instructions"));
+    app.update(Message::StepRenamed("Tech Plan".into()));
+    app.update(Message::StepAdded("agent"));
+    assert_eq!(app.step_index(), Some(2));
+    app.update(Message::StepRenamed("threat model".into()));
+    assert!(app.steps_changed() && shows(&app, "Not saved yet."));
+    app.update(Message::FragmentSavePressed);
+
+    assert_eq!(app.error(), None);
+    let names: Vec<&str> = app.step_rows().iter().map(|step| step.name.as_str()).collect();
+    assert_eq!(names[..4], ["clarify", "tech-plan", "threat-model", "prototype"]);
+    assert!(dir.path().join(".ralph/fragments/threat-model.md").exists());
+    let config = std::fs::read_to_string(dir.path().join(".ralph/config.toml")).unwrap();
+    assert!(
+        config.contains("name = \"threat-model\"\nkind = \"agent\"\nprompt = \"threat-model\""),
+        "{config}"
+    );
+    assert!(!app.steps_changed() && app.customised() && shows(&app, "Use the standard steps"));
+
+    app.update(Message::StepMoved(true));
+    app.update(Message::StepRemoved);
+    assert_eq!(app.step_rows()[1].name, "tech-plan");
+    assert_eq!(app.step_rows().len(), 13);
+
+    app.update(Message::StepsResetPressed);
+
+    assert_eq!(app.step_rows()[1].name, "design");
+    assert!(!app.customised());
+}
+
+#[test]
+fn steps_that_cannot_run_are_not_saved_and_the_reason_is_shown() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    let slices = app.step_rows().iter().position(|step| step.kind == "slices").unwrap();
+    app.update(Message::StepSelected(slices));
+    app.update(Message::StepRemoved);
+    assert!(app.addable().contains(&"slices"));
+    app.update(Message::FragmentSavePressed);
+
+    assert!(app.error().is_some_and(|error| error.contains("slices")), "{:?}", app.error());
+    assert!(!dir.path().join(".ralph/config.toml").exists());
 }
 
 #[test]
@@ -605,9 +658,11 @@ fn on_screen(capability: Capability) -> &'static str {
         Capability::ShowPrototype => "Prototype, 1 of 1",
         Capability::WatchRun => "ACTIVITY",
         Capability::ShowProfile => "CHECKS",
-        Capability::ListFragments => "AGENTS",
+        Capability::ListFragments => "SHARED BY SEVERAL STEPS",
+        Capability::SavePipeline => "Save",
+        Capability::ResetPipeline => "Use the standard steps",
         Capability::ShowFragment => "Shared: Test-first rules",
-        Capability::ShowPipeline => "STEPS",
+        Capability::ShowPipeline => "STEPS, IN ORDER",
         Capability::ShowEnvironment => "STARTING YOUR APP",
         Capability::ListFlows => "FLOWS",
         Capability::ShowFlowResults => "FLOW RESULTS",
@@ -662,6 +717,8 @@ fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
     tick_until(&mut app, waiting_on("differences"));
     app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    seen.extend(shown(&app));
+    app.update(Message::TabSelected(Tab::Steps));
     seen.extend(shown(&app));
 
     for capability in Capability::ALL {
