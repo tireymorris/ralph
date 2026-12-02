@@ -11,6 +11,9 @@ pub enum Command {
     Revise { run: RunId, feedback: String },
     Steer { run: RunId, note: String },
     FollowUp { run: RunId, feedback: String },
+    SetUp { hint: String, auto: bool },
+    SaveFragment { name: String, text: String },
+    ResetFragment { name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +25,7 @@ pub enum Capability {
     Revise,
     Steer,
     FollowUp,
+    SetUp,
     ListRuns,
     ShowRun,
     ListSlices,
@@ -30,6 +34,8 @@ pub enum Capability {
     ShowProfile,
     ListFragments,
     ShowFragment,
+    SaveFragment,
+    ResetFragment,
     ShowPipeline,
     ShowEnvironment,
     ListFlows,
@@ -39,7 +45,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 21] = [
+    pub const ALL: [Capability; 24] = [
         Capability::StartRun,
         Capability::CancelRun,
         Capability::AnswerQuestions,
@@ -47,6 +53,7 @@ impl Capability {
         Capability::Revise,
         Capability::Steer,
         Capability::FollowUp,
+        Capability::SetUp,
         Capability::ListRuns,
         Capability::ShowRun,
         Capability::ListSlices,
@@ -55,6 +62,8 @@ impl Capability {
         Capability::ShowProfile,
         Capability::ListFragments,
         Capability::ShowFragment,
+        Capability::SaveFragment,
+        Capability::ResetFragment,
         Capability::ShowPipeline,
         Capability::ShowEnvironment,
         Capability::ListFlows,
@@ -74,6 +83,9 @@ impl Command {
             Command::Revise { .. } => Capability::Revise,
             Command::Steer { .. } => Capability::Steer,
             Command::FollowUp { .. } => Capability::FollowUp,
+            Command::SetUp { .. } => Capability::SetUp,
+            Command::SaveFragment { .. } => Capability::SaveFragment,
+            Command::ResetFragment { .. } => Capability::ResetFragment,
         }
     }
 }
@@ -88,4 +100,6 @@ pub enum Outcome {
     RevisionRequested { run: RunId },
     Steered { run: RunId },
     FollowUpStarted { run: RunId },
+    FragmentSaved { name: String },
+    FragmentReset { name: String },
 }

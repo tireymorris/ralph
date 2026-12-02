@@ -15,7 +15,6 @@ fn a_phase_starting_becomes_a_heading_and_bookkeeping_events_are_left_out() {
     let entry = Entry::of(&started).unwrap();
 
     assert_eq!((entry.tone, entry.text.as_str()), (Tone::Phase, "design"));
-    assert_eq!(entry.line(), "\n# design");
     assert_eq!(Entry::of(&Event::PhaseCompleted { phase: "design".into() }), None);
 }
 

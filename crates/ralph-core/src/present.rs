@@ -68,13 +68,6 @@ impl Entry {
         };
         Some(Self { tone, text })
     }
-
-    pub fn line(&self) -> String {
-        match self.tone {
-            Tone::Phase => format!("\n# {}", self.text),
-            _ => self.text.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

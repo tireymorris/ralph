@@ -48,18 +48,18 @@ fn default_ready_timeout() -> u64 {
 impl EnvConfig {
     pub fn describe(&self) -> Vec<String> {
         let optional = [
-            ("ready", &self.ready),
-            ("seed", &self.seed),
-            ("down", &self.down),
-            ("url", &self.url),
+            ("Ready when", &self.ready),
+            ("Sample data", &self.seed),
+            ("Stop", &self.down),
+            ("Address", &self.url),
         ];
-        let mut lines = vec![format!("up: {}", self.up)];
+        let mut lines = vec![format!("Start: {}", self.up)];
         lines.extend(
             optional
                 .into_iter()
                 .filter_map(|(name, value)| value.as_ref().map(|value| format!("{name}: {value}"))),
         );
-        lines.push(format!("ready within: {}s", self.ready_timeout_secs));
+        lines.push(format!("Wait up to: {} seconds", self.ready_timeout_secs));
         lines
     }
 }

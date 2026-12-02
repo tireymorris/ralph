@@ -128,6 +128,12 @@ pub enum Event {
         phase: String,
         feedback: String,
     },
+    SetupRequested {
+        hint: String,
+    },
+    EnvironmentSaved {
+        flows: Vec<String>,
+    },
     Steered {
         note: String,
     },
@@ -270,6 +276,15 @@ impl Event {
             }
             Event::Approved { artifact, .. } => format!("{artifact} approved"),
             Event::RevisionRequested { feedback, .. } => format!("changes requested: {feedback}"),
+            Event::SetupRequested { hint } if hint.is_empty() => "working out how to start this application".into(),
+            Event::SetupRequested { hint } => format!("working out how to start this application: {hint}"),
+            Event::EnvironmentSaved { flows } if flows.is_empty() => "saved the environment to .ralph/config.toml".into(),
+            Event::EnvironmentSaved { flows } => {
+                format!(
+                    "saved the environment to .ralph/config.toml and flows to .ralph/flows: {}",
+                    flows.join(", ")
+                )
+            }
             Event::Steered { note } => format!("note: {note}"),
             Event::FollowUpRequested { feedback, .. } => format!("follow-up: {feedback}"),
             Event::SliceAdded { slice } => format!("added a slice: {}", slice.name),

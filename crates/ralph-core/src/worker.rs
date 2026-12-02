@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::chrome;
 use crate::compare::{self, Accepted, Difference, Normaliser, Sorted, Verdict};
-use crate::config::{EnvConfig, RepoConfig};
+use crate::config::{self, EnvConfig, RepoConfig};
 use crate::environment;
 use crate::error::Result;
 use crate::event::{Control, Event, Expect};
@@ -42,6 +42,10 @@ const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
 const ACCEPTED_FILE: &str = "accepted.json";
 const SLUG_CHARS: usize = 40;
+const SETUP: &str = "setup";
+const ENVIRONMENT: &str = "environment";
+const ENVIRONMENT_FILE: &str = "environment.toml";
+const SETUP_ATTEMPTS: u32 = 3;
 const SLICE_NAME_CHARS: usize = 60;
 const KEPT_OUT: [&str; 2] = ["-body", "-questions"];
 
@@ -255,7 +259,7 @@ impl Worker<'_> {
             tip = git::tip(&workdir, branch)?;
         }
         let group = pipeline.phases.iter().position(|phase| phase.per_slice);
-        if let (Some(feedback), Some(_)) = (&state.extension, group) {
+        if let (Some(feedback), Some(_), None) = (&state.extension, group, &state.setup) {
             let slice = Slice {
                 name: headline(feedback),
                 outcome: feedback.clone(),
@@ -292,6 +296,9 @@ impl Worker<'_> {
             changed: false,
             published: !state.pull_requests.is_empty(),
         };
+        if let Some(hint) = &state.setup {
+            return self.setup_phase(&mut session, hint);
+        }
         let mut at = 0;
         while let Some(phase) = pipeline.phases.get(at) {
             if phase.per_slice {
@@ -307,6 +314,150 @@ impl Worker<'_> {
             at += 1;
         }
         Ok(())
+    }
+
+    fn setup_phase(&self, session: &mut Session, hint: &str) -> std::result::Result<(), Stop> {
+        self.emit(Event::PhaseStarted {
+            phase: SETUP.to_owned(),
+            kind: SETUP.to_owned(),
+        })?;
+        let path = self.artifact_file(ENVIRONMENT_FILE);
+        let current = session
+            .environment
+            .as_ref()
+            .and_then(|environment| toml::to_string(environment).ok());
+        let mut feedback: Option<String> = None;
+        let mut tries = 0;
+        let (environment, flows) = loop {
+            let context = json!({
+                "profile": session.profile,
+                "hint": hint,
+                "current": current,
+                "artifact_path": path,
+                "feedback": feedback,
+            });
+            self.run_agent(&session.fragments.render(SETUP, &context)?, &session.workdir, Some(&path))?;
+            let (environment, flows) = match self.try_environment(session, &path)? {
+                Ok(working) => working,
+                Err(problem) if tries == SETUP_ATTEMPTS => {
+                    return Err(Stop::Failed(format!("{SETUP}: the environment still does not work\n{problem}")));
+                }
+                Err(problem) => {
+                    tries += 1;
+                    self.note("the environment did not work as written; sending it back")?;
+                    feedback = Some(problem);
+                    continue;
+                }
+            };
+            if session.auto {
+                break (environment, flows);
+            }
+            let mut content = vec!["Ralph started your app like this, and it worked:".to_owned(), String::new()];
+            content.extend(environment.describe().into_iter().map(|line| match line.split_once(": ") {
+                Some((name, value)) => format!("- **{name}:** `{value}`"),
+                None => format!("- {line}"),
+            }));
+            if !flows.is_empty() {
+                content.extend([String::new(), "Starter flows, which all passed:".to_owned(), String::new()]);
+                content.extend(flows.iter().map(|flow| format!("- {}", flow.summary())));
+            }
+            let mark = self.store.controls(self.id)?.len();
+            self.emit(Event::ApprovalRequested {
+                phase: SETUP.to_owned(),
+                artifact: ENVIRONMENT.to_owned(),
+                content: content.join("\n"),
+            })?;
+            match self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? {
+                Control::Revise { feedback: text } => {
+                    self.emit(Event::RevisionRequested {
+                        phase: SETUP.to_owned(),
+                        feedback: text.clone(),
+                    })?;
+                    feedback = Some(text);
+                    tries = 0;
+                }
+                _ => {
+                    self.emit(Event::Approved {
+                        phase: SETUP.to_owned(),
+                        artifact: ENVIRONMENT.to_owned(),
+                    })?;
+                    break (environment, flows);
+                }
+            }
+        };
+
+        let repo = &self.workspace.repo;
+        let config_path = config::config_path(repo);
+        let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+        let merged = with_environment(
+            &existing,
+            &toml::to_string(&environment).map_err(|error| Stop::Failed(error.to_string()))?,
+        );
+        if let Err(error) = toml::from_str::<RepoConfig>(&merged) {
+            return Err(Stop::Failed(format!(
+                "{SETUP}: could not add the environment to {}: {}",
+                config_path.display(),
+                error.message()
+            )));
+        }
+        std::fs::create_dir_all(config::config_dir(repo))?;
+        std::fs::write(&config_path, merged)?;
+        let saved = flow::flows_dir(repo);
+        for flow in &flows {
+            let file = format!("{}.toml", flow.name);
+            std::fs::create_dir_all(&saved)?;
+            std::fs::copy(flow::flows_dir(&session.workdir).join(&file), saved.join(&file))?;
+        }
+        self.emit(Event::EnvironmentSaved {
+            flows: flows.into_iter().map(|flow| flow.name).collect(),
+        })?;
+        Ok(self.emit(Event::PhaseCompleted { phase: SETUP.to_owned() })?)
+    }
+
+    fn try_environment(
+        &self,
+        session: &Session,
+        written: &Path,
+    ) -> std::result::Result<std::result::Result<(EnvConfig, Vec<Flow>), String>, Stop> {
+        let Ok(text) = std::fs::read_to_string(written) else {
+            return Ok(Err(format!("Nothing was written to {}.", written.display())));
+        };
+        let body: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with("```")).collect();
+        let environment: EnvConfig = match toml::from_str(&body.join("\n")) {
+            Ok(environment) => environment,
+            Err(error) => return Ok(Err(format!("What you wrote is not a valid environment: {}", error.message()))),
+        };
+        let flows = match flow::load_all(&session.workdir) {
+            Ok(flows) => flows,
+            Err(error) => return Ok(Err(format!("A flow could not be read: {error}"))),
+        };
+        let brief = Brief {
+            prompt: &session.prompt,
+            profile: &session.profile,
+            fragments: &session.fragments,
+            phase: SETUP,
+            workdir: &session.workdir,
+            base: &session.base,
+            run_base: &session.base,
+            branch: &session.branch,
+            prototype_dir: &session.prototype_dir,
+            flows: true,
+            turn: None,
+        };
+        let checks = Checks {
+            environment: Some(&environment),
+            normaliser: &session.normaliser,
+            wait: false,
+        };
+        let failed = match self.replay_flows(&brief, &flows, &checks, CHANGE, &session.workdir) {
+            Ok(replayed) => replayed
+                .iter()
+                .find_map(|replayed| replayed.failure(SETUP))
+                .map(|failure| failure.message),
+            Err(Stop::Failed(problem)) => Some(problem),
+            Err(stop) => return Err(stop),
+        };
+        Ok(failed.map_or(Ok((environment, flows)), Err))
     }
 
     fn saved_artifacts(&self) -> Artifacts {
@@ -1512,4 +1663,22 @@ fn headline(feedback: &str) -> String {
     }
     let cut: String = line.chars().take(SLICE_NAME_CHARS).collect();
     cut.rsplit_once(' ').map_or(cut.clone(), |(kept, _)| kept.to_owned())
+}
+
+fn with_environment(config: &str, environment: &str) -> String {
+    let mut kept = Vec::new();
+    let mut inside = false;
+    for line in config.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            inside = trimmed == "[env]";
+        }
+        if !inside {
+            kept.push(line);
+        }
+    }
+    let kept = kept.join("\n");
+    let kept = kept.trim_end();
+    let gap = if kept.is_empty() { "" } else { "\n\n" };
+    format!("{kept}{gap}[env]\n{}\n", environment.trim_end())
 }

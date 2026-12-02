@@ -119,3 +119,63 @@ fn a_typo_in_a_fragment_is_reported_with_the_fragments_name() {
     assert!(dangling.contains("nope"), "{dangling}");
     assert!(missing.contains("absent"), "{missing}");
 }
+
+mod editing {
+    use ralph_core::command::{Command, Outcome};
+    use ralph_core::engine::Engine;
+    use ralph_core::error::Error;
+    use ralph_core::fragments::FragmentSource;
+
+    fn save(engine: &Engine, name: &str, text: &str) -> Result<Outcome, Error> {
+        engine.dispatch(Command::SaveFragment {
+            name: name.into(),
+            text: text.into(),
+        })
+    }
+
+    #[test]
+    fn saved_instructions_replace_the_built_in_ones_for_this_repository_until_reset() {
+        let repo = ralph_core::testkit::git_repo();
+        let engine = Engine::open(repo.path());
+        let built_in = engine.fragments().unwrap().get("tdd").unwrap();
+        assert_eq!(
+            (built_in.title.as_str(), built_in.source),
+            ("Shared: Test-first rules", FragmentSource::Builtin)
+        );
+
+        let saved = save(&engine, "tdd", "Our house rules for {{ prompt }}.\n").unwrap();
+
+        assert_eq!(saved, Outcome::FragmentSaved { name: "tdd".into() });
+        let ours = engine.fragments().unwrap().get("tdd").unwrap();
+        assert_eq!(
+            (ours.text.as_str(), ours.source),
+            ("Our house rules for {{ prompt }}.", FragmentSource::Repo)
+        );
+        assert!(repo.path().join(".ralph/fragments/tdd.md").is_file());
+
+        let reset = engine.dispatch(Command::ResetFragment { name: "tdd".into() }).unwrap();
+
+        assert_eq!(reset, Outcome::FragmentReset { name: "tdd".into() });
+        assert_eq!(engine.fragments().unwrap().get("tdd").unwrap(), built_in);
+    }
+
+    #[test]
+    fn instructions_that_cannot_be_used_are_refused_and_nothing_is_saved() {
+        let repo = ralph_core::testkit::git_repo();
+        let engine = Engine::open(repo.path());
+
+        let broken = save(&engine, "tdd", "{% if %}").unwrap_err().to_string();
+        let blank = save(&engine, "tdd", "  \n").unwrap_err().to_string();
+        let escaping = save(&engine, "../tdd", "x").unwrap_err().to_string();
+        let nothing_to_reset = engine
+            .dispatch(Command::ResetFragment { name: "tdd".into() })
+            .unwrap_err()
+            .to_string();
+
+        assert!(broken.starts_with("fragment tdd:"), "{broken}");
+        assert!(blank.contains("empty"), "{blank}");
+        assert!(escaping.contains("letters, digits and dashes"), "{escaping}");
+        assert!(nothing_to_reset.contains("no changes"), "{nothing_to_reset}");
+        assert!(!repo.path().join(".ralph/fragments").exists());
+    }
+}

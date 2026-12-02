@@ -8,7 +8,7 @@ use crate::config::{EnvConfig, RepoConfig};
 use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
 use crate::flow::{self, Flow};
-use crate::fragments::Fragments;
+use crate::fragments::{self, Fragments};
 use crate::git;
 use crate::id::RunId;
 use crate::pipeline::Pipeline;
@@ -20,6 +20,7 @@ use crate::worker;
 use crate::workspace::{CONFIG_DIR_ENV, Workspace};
 
 const POLL: Duration = Duration::from_millis(20);
+pub const SETUP_PROMPT: &str = "Set up this repository";
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub trait Spawner: Send + Sync {
@@ -95,6 +96,10 @@ impl Engine {
         &self.workspace.repo
     }
 
+    pub fn is_repository(&self) -> bool {
+        git::is_repository(&self.workspace.repo)
+    }
+
     pub fn dispatch(&self, command: Command) -> Result<Outcome> {
         match command {
             Command::StartRun { prompt, auto, pause } => self.start_run(prompt.trim(), auto, pause),
@@ -125,6 +130,15 @@ impl Engine {
                 }
                 self.reply_to_approval(&run, Control::Revise { feedback })?;
                 Ok(Outcome::RevisionRequested { run })
+            }
+            Command::SetUp { hint, auto } => self.set_up(hint.trim(), auto),
+            Command::SaveFragment { name, text } => {
+                fragments::save(&self.workspace.repo, &name, &text)?;
+                Ok(Outcome::FragmentSaved { name })
+            }
+            Command::ResetFragment { name } => {
+                fragments::reset(&self.workspace.repo, &name)?;
+                Ok(Outcome::FragmentReset { name })
             }
             Command::Steer { run, note } => self.steer(run, note.trim()),
             Command::FollowUp { run, feedback } => self.follow_up(run, feedback.trim()),
@@ -213,6 +227,15 @@ impl Engine {
         git::ensure_ready(&self.workspace.repo)?;
         self.workspace.setup()?;
         let run = self.store.create_run(prompt, auto, pause)?;
+        self.spawn(run.clone())?;
+        Ok(Outcome::RunStarted { run })
+    }
+
+    fn set_up(&self, hint: &str, auto: bool) -> Result<Outcome> {
+        git::ensure_ready(&self.workspace.repo)?;
+        self.workspace.setup()?;
+        let run = self.store.create_run(SETUP_PROMPT, auto, false)?;
+        self.store.append(&run, Event::SetupRequested { hint: hint.to_owned() })?;
         self.spawn(run.clone())?;
         Ok(Outcome::RunStarted { run })
     }

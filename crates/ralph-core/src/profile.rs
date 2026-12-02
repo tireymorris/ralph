@@ -86,9 +86,9 @@ impl Profile {
 
     pub fn describe(&self) -> Vec<String> {
         let mut lines = vec![format!(
-            "stacks: {}",
+            "Built with: {}",
             if self.stacks.is_empty() {
-                "none detected".to_owned()
+                "nothing Ralph recognises".to_owned()
             } else {
                 self.stacks.join(", ")
             }
@@ -96,11 +96,18 @@ impl Profile {
         lines.extend(
             self.commands
                 .iter()
-                .map(|(name, command)| format!("{name}: {} ({})", command.run, command.source.label())),
+                .map(|(name, command)| format!("{}: {} ({})", capitalised(name), command.run, command.source.label())),
         );
-        lines.extend(self.context_files.iter().map(|file| format!("context: {file}")));
+        lines.extend(self.context_files.iter().map(|file| format!("Reads: {file}")));
         lines
     }
+}
+
+fn capitalised(name: &str) -> String {
+    let mut letters = name.chars();
+    letters
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 type Detected = (&'static str, Vec<(&'static str, String)>);

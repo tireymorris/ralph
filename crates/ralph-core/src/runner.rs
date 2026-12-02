@@ -182,6 +182,9 @@ impl Runner for MockRunner {
             std::fs::write(ctx.workdir.join(file), "touched\n").map_err(|err| RunnerError::Failed(err.to_string()))?;
         }
         for (file, text) in &self.files {
+            if let Some(parent) = ctx.workdir.join(file).parent() {
+                std::fs::create_dir_all(parent).map_err(|err| RunnerError::Failed(err.to_string()))?;
+            }
             std::fs::write(ctx.workdir.join(file), text).map_err(|err| RunnerError::Failed(err.to_string()))?;
         }
         for (_, file) in self.remove_when.iter().filter(|(needle, _)| prompt.contains(needle)) {
@@ -395,7 +398,11 @@ fn mock_from_env() -> MockRunner {
     } else {
         runner
     };
-    let scripted = [("RALPH_MOCK_QUESTIONS", "clarify-questions"), ("RALPH_MOCK_SLICES", "slices")];
+    let scripted = [
+        ("RALPH_MOCK_QUESTIONS", "clarify-questions"),
+        ("RALPH_MOCK_SLICES", "slices"),
+        ("RALPH_MOCK_ENVIRONMENT", "environment"),
+    ];
     scripted
         .into_iter()
         .fold(runner.committing(), |runner, (variable, artifact)| match std::env::var(variable) {

@@ -109,7 +109,7 @@ fn the_environment_comes_from_the_repos_config() {
     let environment = Engine::open(repo.path()).environment().unwrap().unwrap();
 
     assert_eq!(environment.up, "make dev");
-    assert_eq!(environment.describe()[..2], ["up: make dev", "ready: curl -sf $RALPH_URL"]);
+    assert_eq!(environment.describe()[..2], ["Start: make dev", "Ready when: curl -sf $RALPH_URL"]);
 }
 
 #[test]

@@ -119,5 +119,5 @@ fn the_default_pipeline_records_the_demo_after_verifying() {
     let demo = names.iter().position(|name| *name == "demo").unwrap();
 
     assert_eq!((names[demo - 1], names[demo + 1]), ("verify", "publish"));
-    assert!(pipeline.describe()[demo].contains("records the flows the run added or changed"));
+    assert!(pipeline.describe()[demo].contains("Records a demo of the flows this change added or changed"));
 }

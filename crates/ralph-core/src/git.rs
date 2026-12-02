@@ -35,6 +35,10 @@ pub fn ensure_ready(repo: &Path) -> Result<()> {
     exclude_state(repo)
 }
 
+pub fn is_repository(dir: &Path) -> bool {
+    git(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok()
+}
+
 pub fn current_branch(dir: &Path) -> Option<String> {
     git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }

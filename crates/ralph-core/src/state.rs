@@ -136,6 +136,7 @@ pub struct RunState {
     pub differences: Vec<Sorted>,
     pub demos: Vec<Demo>,
     pub notes: Vec<String>,
+    pub setup: Option<String>,
     #[serde(skip)]
     pub base: String,
     #[serde(skip)]
@@ -172,6 +173,7 @@ impl RunState {
                         differences: Vec::new(),
                         demos: Vec::new(),
                         notes: Vec::new(),
+                        setup: None,
                         base: String::new(),
                         done: BTreeSet::new(),
                         extended: false,
@@ -195,6 +197,7 @@ impl RunState {
             | Event::CheckStarted { .. }
             | Event::CheckFinished { .. }
             | Event::ReviewFinished { .. }
+            | Event::EnvironmentSaved { .. }
             | Event::RecoveryStarted { .. } => {}
             Event::FlowReplayed {
                 flow,
@@ -270,6 +273,7 @@ impl RunState {
             Event::PhaseCompleted { phase } => {
                 self.done.insert(phase.clone());
             }
+            Event::SetupRequested { hint } => self.setup = Some(hint.clone()),
             Event::Steered { note } => self.notes.push(note.clone()),
             Event::FollowUpRequested { feedback, resume } => {
                 self.leave(Status::Pending);

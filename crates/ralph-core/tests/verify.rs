@@ -203,7 +203,7 @@ fn the_default_pipeline_verifies_before_publishing() {
 
     assert_eq!(names[verify + 1], "demo");
     assert!(matches!(&pipeline.phases[verify].kind, PhaseKind::Verify(verify) if verify.fix.as_deref() == Some("fix-flow")));
-    assert!(pipeline.describe()[verify].contains("replays the flows in .ralph/flows against the change"));
+    assert!(pipeline.describe()[verify].contains("replays every flow, with the change and without it"));
 }
 
 #[test]

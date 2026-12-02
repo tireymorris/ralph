@@ -508,6 +508,8 @@ impl Pipeline {
     }
 
     pub fn describe(&self) -> Vec<String> {
+        const APPROVAL: &str = " Waits for your approval.";
+        let waits = |approve: bool| if approve { APPROVAL } else { "" };
         self.phases
             .iter()
             .map(|phase| {
@@ -515,63 +517,63 @@ impl Pipeline {
                     PhaseKind::Agent {
                         prompt, produces, approve, ..
                     } => {
-                        let writes = produces
+                        let does = produces
                             .as_ref()
-                            .map(|artifact| format!(", writes the {artifact}"))
-                            .unwrap_or_default();
-                        let waits = if *approve { ", waits for approval" } else { "" };
-                        format!("agent, prompt fragment {prompt}{writes}{waits}")
+                            .map_or_else(|| crate::fragments::title(prompt), |artifact| format!("Writes the {artifact}"));
+                        format!("{does}.{}", waits(*approve))
                     }
-                    PhaseKind::Ask { prompt } => format!("ask, prompt fragment {prompt}, waits for answers"),
-                    PhaseKind::Prototype { prompt, approve } => {
-                        let waits = if *approve { ", waits for approval" } else { "" };
-                        format!("prototype, prompt fragment {prompt}, only when the design has a user interface{waits}")
+                    PhaseKind::Ask { .. } => "Asks you about anything it can't work out, then waits for your answers.".to_owned(),
+                    PhaseKind::Prototype { approve, .. } => {
+                        format!("Builds a prototype when the design has a user interface.{}", waits(*approve))
                     }
-                    PhaseKind::Slices { prompt, approve } => {
-                        let waits = if *approve { ", waits for approval" } else { "" };
-                        format!("slices, prompt fragment {prompt}, splits the work into slices{waits}")
+                    PhaseKind::Slices { approve, .. } => {
+                        format!("Splits the work into slices, one pull request each.{}", waits(*approve))
                     }
-                    PhaseKind::Review { prompt, fix, rounds } => {
-                        format!("review, prompt fragment {prompt}, sends findings to {fix} for up to {rounds} rounds")
+                    PhaseKind::Review { rounds, .. } => {
+                        format!("Reviews the change and fixes what it finds, for up to {rounds} rounds.")
                     }
                     PhaseKind::Publish(publish) => {
-                        let waits = if publish.approve { "waits for approval, then " } else { "" };
-                        let program = publish.command.first().map_or("", String::as_str);
-                        format!(
-                            "publish, prompt fragment {}, {waits}pushes to {} and runs {program}",
-                            publish.prompt, publish.remote
-                        )
+                        let pushes = if publish.approve {
+                            "Waits for your approval, then pushes"
+                        } else {
+                            "Pushes"
+                        };
+                        format!("{pushes} the branches to {} and opens draft pull requests.", publish.remote)
                     }
-                    PhaseKind::Demo => "demo, records the flows the run added or changed, and any marked demo = true".to_owned(),
+                    PhaseKind::Demo => "Records a demo of the flows this change added or changed.".to_owned(),
                     PhaseKind::Verify(verify) => {
                         let fixes = if verify.fix.is_some() {
-                            format!(", sends a failing step back to the agent up to {} times", verify.attempts)
+                            format!(" Sends a failing step back to the agent up to {} times.", verify.attempts)
                         } else {
                             String::new()
                         };
-                        let waits = if verify.approve {
-                            ", waits for approval of what differs from before the change"
+                        let differs = if verify.approve {
+                            " Waits for your approval of anything that differs."
                         } else {
                             ""
                         };
-                        format!("verify, starts the environment and replays the flows in .ralph/flows against the change{fixes}{waits}")
+                        format!("Starts your app and replays every flow, with the change and without it.{fixes}{differs}")
                     }
                     PhaseKind::Gate(gate) => {
-                        let expects = if gate.expect == Expect::Fail { ", which must fail" } else { "" };
+                        let expects = if gate.expect == Expect::Fail {
+                            ", which must fail because nothing is built yet"
+                        } else {
+                            ""
+                        };
                         let fixes = if gate.fix.is_some() {
-                            format!(", sends a wrong result back to the agent up to {} times", gate.attempts)
+                            format!(" Sends a wrong result back to the agent up to {} times.", gate.attempts)
                         } else {
                             String::new()
                         };
                         let skips = if gate.when_changed {
-                            ", skipped when the phase before changed nothing"
+                            " Skipped when the step before changed nothing."
                         } else {
                             ""
                         };
-                        format!("gate, runs {}{expects}{fixes}{skips}", gate.commands.join(", "))
+                        format!("Runs {}{expects}.{fixes}{skips}", gate.commands.join(", "))
                     }
                 };
-                let repeats = if phase.per_slice { ", once per slice" } else { "" };
+                let repeats = if phase.per_slice { " Repeats for each slice." } else { "" };
                 format!("{}: {detail}{repeats}", phase.name)
             })
             .collect()
