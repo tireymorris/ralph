@@ -96,6 +96,7 @@ impl App {
             Capability::ShowPipeline => "pipeline panel",
             Capability::ShowEnvironment => "environment panel",
             Capability::ListFlows => "flow list",
+            Capability::ShowFlowResults => "flow results",
         }
     }
 
@@ -244,6 +245,11 @@ impl App {
                 format!("{}. {} ({status}): {}", index + 1, slice.name, slice.outcome)
             })
             .collect()
+    }
+
+    pub fn flow_result_lines(&self) -> Vec<String> {
+        let flows = self.selected_run().map(|run| run.state.flows.as_slice()).unwrap_or_default();
+        flows.iter().map(|flow| flow.describe()).collect()
     }
 
     pub fn prototype_screenshots(&self) -> &[PathBuf] {

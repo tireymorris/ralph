@@ -196,6 +196,27 @@ fn the_repositorys_flows_are_listed() {
 }
 
 #[test]
+fn a_runs_flow_results_are_shown() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph/flows")).unwrap();
+    std::fs::write(
+        dir.path().join(".ralph/config.toml"),
+        "[[pipeline]]\nname = \"verify\"\nkind = \"verify\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join(".ralph/flows/hello.toml"), "[[step]]\nrun = \"exit 3\"\n").unwrap();
+    ralph_core::testkit::git(dir.path(), &["add", "-A"]);
+    ralph_core::testkit::git(dir.path(), &["commit", "-q", "-m", "add a flow"]);
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+
+    start(&mut app);
+    tick_until(&mut app, |app| app.selected_status() == Some("failed"));
+
+    assert_eq!(app.flow_result_lines().len(), 1);
+    assert!(app.flow_result_lines()[0].starts_with("hello on the change: failed at step 1, run exit 3"));
+}
+
+#[test]
 fn every_engine_capability_has_a_place_in_the_app() {
     for capability in Capability::ALL {
         assert!(!App::surface_for(capability).is_empty());

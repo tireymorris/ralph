@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::config::{self, RepoConfig};
+use crate::config::{self, EnvConfig, RepoConfig};
 use crate::error::Result;
 use crate::fragments::Fragments;
 use crate::pipeline::Pipeline;
@@ -18,6 +18,7 @@ pub struct Setup {
     pub profile: Profile,
     pub fragments: Fragments,
     pub pipeline: Pipeline,
+    pub environment: Option<EnvConfig>,
 }
 
 impl Workspace {
@@ -47,6 +48,7 @@ impl Workspace {
             profile,
             fragments,
             pipeline,
+            environment: config.env,
         })
     }
 }

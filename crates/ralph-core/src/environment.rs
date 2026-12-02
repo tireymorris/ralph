@@ -80,6 +80,16 @@ impl Running {
         self.shut_down();
     }
 
+    pub fn vars(&self) -> Vec<(String, String)> {
+        let url = self.url.clone().unwrap_or_default();
+        let vars = [
+            ("RALPH_ENV", self.name.clone()),
+            ("RALPH_PORT", self.port.to_string()),
+            ("RALPH_URL", url),
+        ];
+        vars.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
+    }
+
     fn shell(&self, command: &str) -> Result<Command, String> {
         let log = OpenOptions::new()
             .append(true)
@@ -88,8 +98,7 @@ impl Running {
         let errors = log.try_clone().map_err(|error| error.to_string())?;
         let mut shell = Command::new("sh");
         shell.arg("-c").arg(command).current_dir(&self.dir);
-        shell.env("RALPH_ENV", &self.name).env("RALPH_PORT", self.port.to_string());
-        shell.env("RALPH_URL", self.url.as_deref().unwrap_or_default());
+        shell.envs(self.vars());
         shell.stdin(Stdio::null()).stdout(log).stderr(errors);
         Ok(shell)
     }

@@ -30,10 +30,12 @@ ralph run list
 ralph run show <id>
 ralph run slices <id>           # the slices the run is building, in order
 ralph run prototype <id>        # the prototype's branch, notes and screenshots
+ralph run flows <id>            # how the user flows went on the change
 ralph run cancel <id>
 ralph profile show              # commands and convention files Ralph will use
 ralph pipeline show             # the phases a run goes through
 ralph env show                  # the commands that start, check, seed and stop the environment
+ralph flow list                 # the user flows in .ralph/flows and their steps
 ralph fragment list             # prompt fragments and where each comes from
 ralph fragment show <name>
 ralph-app [repo]                # desktop app for the same runs and settings
@@ -60,7 +62,8 @@ Steps 5 to 10 run once for each slice. Every slice is built on its own branch, `
 
 9. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
 10. `recheck`: the checks run again if the review changed anything.
-11. `publish`: an agent writes a pull request title and description for each slice. The run waits until you approve them all or send them back. On approval Ralph pushes every slice branch and opens one draft pull request per slice with `gh`, the first into the branch the run started from and each later one into the slice before it. This phase is skipped when the repository has no `origin` remote or the run made no commits.
+11. `verify`: Ralph starts the application from the run's worktree and replays every user flow in `.ralph/flows` against it. A step that fails goes back to an agent with what it looked for, up to three times. This phase is skipped when the repository has no flows.
+12. `publish`: an agent writes a pull request title and description for each slice. The run waits until you approve them all or send them back. On approval Ralph pushes every slice branch and opens one draft pull request per slice with `gh`, the first into the branch the run started from and each later one into the slice before it. This phase is skipped when the repository has no `origin` remote or the run made no commits.
 
 `--auto` (or the checkbox in the app) skips the questions and approves the design, the prototype and the slices. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
 
@@ -143,6 +146,12 @@ fix = "address-review"          # the agent that addresses them
 rounds = 2
 
 [[pipeline]]
+name = "verify"
+kind = "verify"                 # replays the flows in .ralph/flows; skipped when there are none
+fix = "fix-flow"                # fragment that sends a failing step back to the agent
+attempts = 3
+
+[[pipeline]]
 name = "publish"
 kind = "publish"
 prompt = "pr-description"       # first line is the title, the rest is the description
@@ -165,6 +174,34 @@ ready_timeout_secs = 120              # default
 
 Every command sees `RALPH_ENV` (`base` or `change`), `RALPH_PORT` and `RALPH_URL`. Without `ready`, the environment is ready when `up` exits successfully.
 
+A user flow is a file of steps, `.ralph/flows/<name>.toml`, that Ralph replays in headless Chrome (pages) or the shell (commands). Agents add and update flows as they build, when a repository has flows or an environment:
+
+```toml
+[[step]]
+visit = "/todos"          # a path under the environment's url
+
+[[step]]
+fill = "Title"            # a CSS selector, a label, a placeholder or a field name
+value = "Buy milk"
+
+[[step]]
+click = "Add"             # a CSS selector or the visible text
+
+[[step]]
+wait_for = "Buy milk"     # a CSS selector or text on the page
+timeout_secs = 10         # default
+
+[[step]]
+snapshot = "after-add"    # keeps the visible text of the page, or of one element
+selector = "main"
+
+[[step]]
+run = "bin/todos list"    # a shell command in the worktree; an error exit fails the flow
+snapshot = "listed"       # optional: keeps the command's output
+```
+
+Flows made only of `run` steps need no environment and no browser, so they work for command line tools and libraries too. Page steps need `[env]` with a `url`, and Chrome (set `CHROME` to its path if it is not found). Snapshots are saved under the run's state directory.
+
 Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md` in a repository, or `~/.config/ralph/fragments/<name>.md` for yourself (`RALPH_CONFIG_DIR` moves that directory). A repository fragment beats a user fragment, which beats the built-in of the same name; new names add new fragments. Fragments can `{% include "other" %}` each other and use:
 
 | Variable | Holds |
@@ -178,7 +215,8 @@ Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md`
 | `prototype_dir` | where the prototype agent saves its screenshots |
 | `slice` | in a `per_slice` phase: `index`, `total`, `name`, `outcome`, `tests`, and `feedback` when the slice was sent back |
 | `feedback` | the reviewer's feedback when a design or a pull request description is sent back |
-| `failure` | in a gate's `fix` fragment: the `command` name, the command line it `run`, and its `output` |
+| `failure` | in a gate's `fix` fragment: the `command` name, the command line it `run`, and its `output`; in a verify phase's: the flow name, the step and what went wrong |
+| `flows` | true when the repository has flows or an environment |
 
 ## Development
 

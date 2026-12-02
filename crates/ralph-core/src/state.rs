@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, Record};
+use crate::flow::StepFailure;
 use crate::id::RunId;
 use crate::slice::Slice;
 
@@ -71,6 +72,34 @@ pub struct Prototype {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FlowState {
+    pub flow: String,
+    pub target: String,
+    pub snapshots: Vec<String>,
+    pub dir: PathBuf,
+    pub failure: Option<StepFailure>,
+}
+
+impl FlowState {
+    pub fn describe(&self) -> String {
+        let FlowState {
+            flow, target, snapshots, ..
+        } = self;
+        match &self.failure {
+            Some(failure) => format!(
+                "{flow} on the {target}: failed at step {}, {}: {}",
+                failure.step, failure.description, failure.message
+            ),
+            None => {
+                let count = snapshots.len();
+                let noun = if count == 1 { "snapshot" } else { "snapshots" };
+                format!("{flow} on the {target}: passed, {count} {noun} in {}", self.dir.display())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SliceState {
     #[serde(flatten)]
     pub slice: Slice,
@@ -95,6 +124,7 @@ pub struct RunState {
     pub pull_requests: Vec<String>,
     pub prototype: Option<Prototype>,
     pub slices: Vec<SliceState>,
+    pub flows: Vec<FlowState>,
     pub event_count: u64,
 }
 
@@ -119,6 +149,7 @@ impl RunState {
                         pull_requests: Vec::new(),
                         prototype: None,
                         slices: Vec::new(),
+                        flows: Vec::new(),
                         event_count: 1,
                     });
                 }
@@ -140,6 +171,23 @@ impl RunState {
             | Event::CheckFinished { .. }
             | Event::ReviewFinished { .. }
             | Event::RecoveryStarted { .. } => {}
+            Event::FlowReplayed {
+                flow,
+                target,
+                snapshots,
+                dir,
+                failure,
+                ..
+            } => {
+                self.flows.retain(|known| (&known.flow, &known.target) != (flow, target));
+                self.flows.push(FlowState {
+                    flow: flow.clone(),
+                    target: target.clone(),
+                    snapshots: snapshots.clone(),
+                    dir: dir.clone(),
+                    failure: failure.clone(),
+                });
+            }
             Event::PrototypeBuilt {
                 branch,
                 notes,

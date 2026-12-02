@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::flow::StepFailure;
 use crate::slice::{self, Slice};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +69,14 @@ pub enum Event {
         url: String,
         #[serde(default)]
         slice: Option<u32>,
+    },
+    FlowReplayed {
+        phase: String,
+        flow: String,
+        target: String,
+        snapshots: Vec<String>,
+        dir: PathBuf,
+        failure: Option<StepFailure>,
     },
     RecoveryStarted {
         phase: String,
@@ -167,6 +176,22 @@ impl Event {
             Event::SliceCompleted { index } => format!("slice {index} completed"),
             Event::PullRequestOpened { url, slice: Some(slice) } => format!("pull request for slice {slice} opened: {url}"),
             Event::PullRequestOpened { url, slice: None } => format!("pull request opened: {url}"),
+            Event::FlowReplayed {
+                flow,
+                target,
+                snapshots,
+                failure: None,
+                ..
+            } => format!("flow {flow} passed on the {target} ({} snapshots)", snapshots.len()),
+            Event::FlowReplayed {
+                flow,
+                target,
+                failure: Some(failure),
+                ..
+            } => format!(
+                "flow {flow} failed on the {target} at step {}, {}:\n{}",
+                failure.step, failure.description, failure.message
+            ),
             Event::RecoveryStarted {
                 command,
                 attempt,

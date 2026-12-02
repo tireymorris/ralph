@@ -8,6 +8,9 @@ The tests for this change may already be written and failing. Make them pass wit
 {% include "conventions" %}
 
 {% include "tdd" %}
+{% if flows %}
+{% include "flows" %}
+{% endif %}
 
 {% include "commit-rules" %}
 

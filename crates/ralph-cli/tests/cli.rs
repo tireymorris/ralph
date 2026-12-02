@@ -210,6 +210,37 @@ fn flows_are_listed_with_their_steps() {
     );
 }
 
+#[test]
+fn a_runs_flow_results_are_shown_as_json_and_as_text() {
+    let repo = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
+    std::fs::write(
+        repo.path().join(".ralph/config.toml"),
+        "[[pipeline]]\nname = \"verify\"\nkind = \"verify\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join(".ralph/flows/hello.toml"),
+        "[[step]]\nrun = \"echo hello\"\nsnapshot = \"said\"\n",
+    )
+    .unwrap();
+    ralph_core::testkit::git(repo.path(), &["add", "-A"]);
+    ralph_core::testkit::git(repo.path(), &["commit", "-q", "-m", "add a flow"]);
+    let run = start(repo.path(), &[], "add a thing");
+    watch(repo.path(), &run);
+
+    let shown = json(&ralph(repo.path(), &[], &["--json", "run", "flows", &run]));
+    let text = ralph(repo.path(), &[], &["run", "flows", &run]);
+
+    assert_eq!(
+        (shown[0]["flow"].as_str(), shown[0]["target"].as_str()),
+        (Some("hello"), Some("change"))
+    );
+    assert_eq!(shown[0]["snapshots"][0], "said");
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("hello on the change: passed, 1 snapshot in "), "{text}");
+}
+
 fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
     let watched = ralph(repo, &[], &["--json", "run", "watch", run]);
     (watched.status.code(), json_lines(&watched).pop().unwrap())

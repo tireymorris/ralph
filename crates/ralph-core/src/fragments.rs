@@ -11,13 +11,15 @@ use crate::config;
 use crate::error::{Error, Result};
 
 const EXTENSION: &str = "md";
-const BUILTIN: [(&str, &str); 16] = [
+const BUILTIN: [(&str, &str); 18] = [
     ("address-review", include_str!("../fragments/address-review.md")),
     ("clarify", include_str!("../fragments/clarify.md")),
     ("commit-rules", include_str!("../fragments/commit-rules.md")),
     ("conventions", include_str!("../fragments/conventions.md")),
     ("design", include_str!("../fragments/design.md")),
     ("fix", include_str!("../fragments/fix.md")),
+    ("fix-flow", include_str!("../fragments/fix-flow.md")),
+    ("flows", include_str!("../fragments/flows.md")),
     ("implement", include_str!("../fragments/implement.md")),
     ("pr-description", include_str!("../fragments/pr-description.md")),
     ("prototype", include_str!("../fragments/prototype.md")),

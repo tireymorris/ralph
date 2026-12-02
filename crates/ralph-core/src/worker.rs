@@ -8,13 +8,16 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::config::RepoConfig;
+use crate::chrome;
+use crate::config::{EnvConfig, RepoConfig};
+use crate::environment;
 use crate::error::Result;
 use crate::event::{Control, Event, Expect};
+use crate::flow::{self, Flow};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::{DESIGN, Gate, PROTOTYPE, PULL_REQUEST, Phase, PhaseKind, Publish, SLICES};
+use crate::pipeline::{DESIGN, Gate, PROTOTYPE, PULL_REQUEST, Phase, PhaseKind, Publish, SLICES, Verify};
 use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
@@ -29,6 +32,7 @@ const OUTPUT_TAIL_LINES: usize = 40;
 const COMPLETION_ATTEMPTS: u32 = 2;
 const SLICES_FILE: &str = "slices.toml";
 const SLICE_PAUSE: &str = "slice";
+const CHANGE: &str = "change";
 const SLUG_CHARS: usize = 40;
 
 enum Stop {
@@ -84,6 +88,7 @@ struct Brief<'a> {
     run_base: &'a str,
     branch: &'a str,
     prototype_dir: &'a Path,
+    flows: bool,
     turn: Option<&'a SliceTurn<'a>>,
 }
 
@@ -105,6 +110,7 @@ impl Brief<'_> {
             "branch": self.branch,
             "artifact_path": artifact_path,
             "prototype_dir": self.prototype_dir,
+            "flows": self.flows,
             "artifact": artifact_path.and_then(Path::file_stem).and_then(|stem| stem.to_str()),
             "artifacts": artifacts,
             "feedback": feedback,
@@ -137,6 +143,7 @@ struct Session {
     stack: Vec<Built>,
     start_branch: Option<String>,
     prototype_dir: PathBuf,
+    environment: Option<EnvConfig>,
     changed: bool,
 }
 
@@ -163,6 +170,7 @@ impl Worker<'_> {
             profile,
             fragments,
             pipeline,
+            environment,
         } = self.workspace.setup()?;
 
         let workdir = store::worktree_dir(&self.workspace.repo, self.id);
@@ -189,6 +197,7 @@ impl Worker<'_> {
             stack: Vec::new(),
             start_branch: git::current_branch(&self.workspace.repo),
             prototype_dir: self.store.artifact_path(self.id, PROTOTYPE),
+            environment,
             changed: false,
         };
         let mut rest = pipeline.phases.as_slice();
@@ -290,6 +299,7 @@ impl Worker<'_> {
             run_base: &session.base,
             branch: &session.branch,
             prototype_dir: &session.prototype_dir,
+            flows: session.environment.is_some() || flow::flows_dir(&session.workdir).is_dir(),
             turn,
         };
         let artifacts = &mut session.artifacts;
@@ -317,6 +327,7 @@ impl Worker<'_> {
             PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, artifacts)?,
             PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
             PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, artifacts)?,
+            PhaseKind::Verify(verify) => self.verify_phase(&brief, verify, session.environment.as_ref(), artifacts)?,
         }
         if !matches!(phase.kind, PhaseKind::Gate(_)) {
             session.changed = git::snapshot(&session.workdir)? != before;
@@ -780,12 +791,25 @@ impl Worker<'_> {
     }
 
     fn gate_phase(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<(), Stop> {
+        self.until_passing(brief, gate.fix.as_deref(), gate.attempts, artifacts, || {
+            self.run_checks(brief, gate)
+        })
+    }
+
+    fn until_passing(
+        &self,
+        brief: &Brief<'_>,
+        fix: Option<&str>,
+        attempts: u32,
+        artifacts: &Artifacts,
+        check: impl Fn() -> std::result::Result<Option<Failure>, Stop>,
+    ) -> std::result::Result<(), Stop> {
         let mut attempt = 0;
         loop {
-            let Some(failure) = self.run_checks(brief, gate)? else {
+            let Some(failure) = check()? else {
                 return Ok(());
             };
-            let Some(fragment) = gate.fix.as_ref().filter(|_| attempt < gate.attempts) else {
+            let Some(fragment) = fix.filter(|_| attempt < attempts) else {
                 return Err(Stop::Failed(failure.message));
             };
             attempt += 1;
@@ -793,11 +817,89 @@ impl Worker<'_> {
                 phase: brief.phase.to_owned(),
                 command: failure.command.clone(),
                 attempt,
-                attempts: gate.attempts,
+                attempts,
             })?;
             let context = brief.context(artifacts, None, None, Some(&failure));
             self.run_agent(&brief.fragments.render(fragment, &context)?, brief.workdir, None)?;
         }
+    }
+
+    fn verify_phase(
+        &self,
+        brief: &Brief<'_>,
+        verify: &Verify,
+        environment: Option<&EnvConfig>,
+        artifacts: &Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        if flow::load_all(brief.workdir)?.is_empty() {
+            return self.note("skipped: there are no flows in .ralph/flows");
+        }
+        self.until_passing(brief, verify.fix.as_deref(), verify.attempts, artifacts, || {
+            let flows = flow::load_all(brief.workdir)?;
+            self.replay_flows(brief, &flows, environment, CHANGE)
+        })
+    }
+
+    fn replay_flows(
+        &self,
+        brief: &Brief<'_>,
+        flows: &[Flow],
+        environment: Option<&EnvConfig>,
+        name: &str,
+    ) -> std::result::Result<Option<Failure>, Stop> {
+        let running = match environment {
+            Some(config) => Some(self.start_environment(config, name, brief.workdir)?),
+            None => None,
+        };
+        let target = flow::Target {
+            url: running.as_ref().and_then(|running| running.url.as_deref()),
+            dir: brief.workdir,
+            vars: running.as_ref().map(environment::Running::vars).unwrap_or_default(),
+        };
+        for flow in flows {
+            if self.cancelled() {
+                return Err(Stop::Cancelled);
+            }
+            let replay = flow::replay(flow, &target, &chrome::Installed);
+            let dir = self.store.artifact_path(self.id, "flows").join(name).join(&flow.name);
+            std::fs::create_dir_all(&dir)?;
+            for snapshot in &replay.snapshots {
+                std::fs::write(dir.join(format!("{}.txt", snapshot.name)), &snapshot.text)?;
+            }
+            self.emit(Event::FlowReplayed {
+                phase: brief.phase.to_owned(),
+                flow: flow.name.clone(),
+                target: name.to_owned(),
+                snapshots: replay.snapshots.iter().map(|snapshot| snapshot.name.clone()).collect(),
+                dir,
+                failure: replay.failure.clone(),
+            })?;
+            if let Some(failure) = replay.failure {
+                return Ok(Some(Failure {
+                    command: flow.name.clone(),
+                    message: format!(
+                        "{}: flow {} failed at step {}, {}\n{}",
+                        brief.phase, flow.name, failure.step, failure.description, failure.message
+                    ),
+                    run: failure.description,
+                    output: failure.message,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn start_environment(&self, config: &EnvConfig, name: &str, dir: &Path) -> std::result::Result<environment::Running, Stop> {
+        self.note(&format!("starting the {name} environment: {}", config.up))?;
+        let log = self.store.artifact_path(self.id, &format!("env-{name}.log"));
+        let running = environment::start(config, name, dir, &log, &mut || self.cancelled());
+        if self.cancelled() {
+            return Err(Stop::Cancelled);
+        }
+        let running = running.map_err(Stop::Failed)?;
+        let place = running.url.clone().unwrap_or_else(|| format!("port {}", running.port));
+        self.note(&format!("started the {name} environment at {place}"))?;
+        Ok(running)
     }
 
     fn run_checks(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {

@@ -124,6 +124,8 @@ enum RunAction {
     Slices { run: RunId },
     /// Show a run's user interface prototype: its branch, notes and screenshots
     Prototype { run: RunId },
+    /// Show how the user flows went on a run's change
+    Flows { run: RunId },
     /// Stream a run's events until it finishes (exit 0), fails (1) or waits for a reply (2)
     Watch { run: RunId },
 }
@@ -147,6 +149,7 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::ShowPipeline => ["pipeline", "show"],
         Capability::ShowEnvironment => ["env", "show"],
         Capability::ListFlows => ["flow", "list"],
+        Capability::ShowFlowResults => ["run", "flows"],
     }
 }
 
@@ -286,6 +289,14 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
                 None => vec!["this run has no prototype".to_owned()],
             };
             print(cli, &prototype, lines)?;
+        }
+        RunAction::Flows { run } => {
+            let flows = engine.run(run)?.state.flows;
+            let mut lines: Vec<String> = flows.iter().map(|flow| flow.describe()).collect();
+            if lines.is_empty() {
+                lines.push("this run has replayed no flows".to_owned());
+            }
+            print(cli, &flows, lines)?;
         }
         RunAction::Watch { run } => return watch(cli, &engine, run),
     }

@@ -147,6 +147,11 @@ impl RawStep {
                 None => Ok(()),
             }
         };
+        if let Some(name) = self.snapshot.as_ref().filter(|name| !is_name(name)) {
+            return Err(format!(
+                "snapshot name {name:?} must use only letters, digits, dashes and underscores"
+            ));
+        }
         if let Some(path) = self.visit.clone() {
             extras(&[])?;
             return Ok(Step::Visit { path });
@@ -179,6 +184,10 @@ impl RawStep {
             selector: self.selector,
         })
     }
+}
+
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 impl Flow {

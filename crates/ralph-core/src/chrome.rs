@@ -27,6 +27,15 @@ impl Chrome {
     }
 }
 
+pub struct Installed;
+
+impl Browser for Installed {
+    fn open(&self) -> Result<Box<dyn Page>, String> {
+        let chrome = Chrome::find().ok_or("this flow opens a page but Chrome is not installed; install it or set CHROME to its path")?;
+        chrome.open()
+    }
+}
+
 impl Browser for Chrome {
     fn open(&self) -> Result<Box<dyn Page>, String> {
         let options = LaunchOptions::default_builder()

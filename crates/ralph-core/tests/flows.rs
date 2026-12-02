@@ -119,11 +119,13 @@ fn a_step_that_is_not_understood_is_rejected_with_its_position() {
     let no_value = flow::parse("bad", "[[step]]\nvisit = \"/\"\n[[step]]\nfill = \"#title\"\n").unwrap_err();
     let unknown = flow::parse("bad", "[[step]]\nhover = \"#title\"\n").unwrap_err();
     let empty = flow::parse("bad", "").unwrap_err();
+    let path = flow::parse("bad", "[[step]]\nsnapshot = \"../etc\"\n").unwrap_err();
 
     assert!(two_actions.contains("step 1") && two_actions.contains("one of"), "{two_actions}");
     assert!(no_value.contains("step 2") && no_value.contains("value"), "{no_value}");
     assert!(unknown.contains("hover"), "{unknown}");
     assert!(empty.contains("no steps"), "{empty}");
+    assert!(path.contains("letters, digits, dashes and underscores"), "{path}");
 }
 
 #[test]

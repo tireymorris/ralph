@@ -103,7 +103,15 @@ pub enum PhaseKind {
         fix: String,
         rounds: u32,
     },
+    Verify(Verify),
     Publish(Publish),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verify {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    pub attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -134,6 +142,7 @@ impl PhaseKind {
             PhaseKind::Prototype { .. } => "prototype",
             PhaseKind::Gate(_) => "gate",
             PhaseKind::Review { .. } => "review",
+            PhaseKind::Verify(_) => "verify",
             PhaseKind::Publish(_) => "publish",
         }
     }
@@ -297,6 +306,20 @@ impl Pipeline {
                         rounds: phase.rounds.unwrap_or(DEFAULT_ROUNDS),
                     }
                 }
+                "verify" => {
+                    if let Some(fix) = phase.fix.as_ref().filter(|fix| !fragments.contains(fix)) {
+                        return Err(invalid(format!("phase {name:?}: there is no fragment named {fix:?}")));
+                    }
+                    if phase.attempts.is_some() && phase.fix.is_none() {
+                        return Err(invalid(format!(
+                            "phase {name:?}: `attempts` needs `fix`, the fragment that sends a failure back to the agent"
+                        )));
+                    }
+                    PhaseKind::Verify(Verify {
+                        attempts: phase.fix.as_ref().map_or(0, |_| phase.attempts.unwrap_or(DEFAULT_ATTEMPTS)),
+                        fix: phase.fix.clone(),
+                    })
+                }
                 "publish" => {
                     let prompt = fragment("a publish")?;
                     if phase.command.as_ref().is_some_and(Vec::is_empty) {
@@ -314,7 +337,7 @@ impl Pipeline {
                 }
                 other => {
                     return Err(invalid(format!(
-                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\" or \"publish\")"
+                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\", \"verify\" or \"publish\")"
                     )));
                 }
             };
@@ -438,6 +461,13 @@ impl Pipeline {
                     }),
                 ),
                 phase(
+                    "verify",
+                    PhaseKind::Verify(Verify {
+                        fix: Some("fix-flow".into()),
+                        attempts: DEFAULT_ATTEMPTS,
+                    }),
+                ),
+                phase(
                     "publish",
                     PhaseKind::Publish(Publish {
                         prompt: "pr-description".into(),
@@ -484,6 +514,14 @@ impl Pipeline {
                             "publish, prompt fragment {}, {waits}pushes to {} and runs {program}",
                             publish.prompt, publish.remote
                         )
+                    }
+                    PhaseKind::Verify(verify) => {
+                        let fixes = if verify.fix.is_some() {
+                            format!(", sends a failing step back to the agent up to {} times", verify.attempts)
+                        } else {
+                            String::new()
+                        };
+                        format!("verify, starts the environment and replays the flows in .ralph/flows against the change{fixes}")
                     }
                     PhaseKind::Gate(gate) => {
                         let expects = if gate.expect == Expect::Fail { ", which must fail" } else { "" };
