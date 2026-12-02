@@ -2,9 +2,11 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::{
-    Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_input,
+    Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_editor,
+    text_input,
 };
 use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, Font, Padding, Theme, theme};
+use ralph_core::fragments::FragmentSource;
 use ralph_core::present;
 use ralph_core::state::{RunState, Waiting};
 
@@ -30,6 +32,9 @@ const SCREENSHOT_HEIGHT: f32 = 180.0;
 const LONG_NOTE: usize = 24;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
+const PAGE_WIDTH: f32 = 720.0;
+const AGENTS_WIDTH: f32 = 280.0;
+const SHARED: &str = "Shared: ";
 
 pub fn theme() -> Theme {
     Theme::custom(
@@ -46,40 +51,102 @@ pub fn theme() -> Theme {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let page = match app.tab() {
-        Tab::Runs => runs_page(app),
-        Tab::Repository => repository_page(app),
-    };
     let inset = Padding::new(24.0).top(24.0_f32.max(12.0 + TITLEBAR));
+    if !app.is_repository() {
+        return container(welcome(app)).padding(inset).center(Fill).into();
+    }
+    let page = match (app.tab(), app.selected_state()) {
+        (Tab::Runs, Some(state)) => run_view(app, state),
+        (Tab::Runs | Tab::New, _) => new_page(app),
+        (Tab::Repository, _) => settings_page(app),
+        (Tab::Agents, _) => agents_page(app),
+    };
     row![sidebar(app), container(page).padding(inset).width(Fill).height(Fill)].into()
 }
 
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+fn welcome(app: &App) -> Element<'_, Message> {
+    let open = button(text("Open a repository").size(14))
+        .padding([10, 18])
+        .style(|_, status| solid(ACCENT, status))
+        .on_press(Message::OpenPressed);
+    let mut content = column![
+        text("Ralph").size(28),
+        text("Describe a change and Ralph designs it, builds it test first, checks it in your running app and opens the pull requests. Pick the git repository to work in.")
+            .size(14)
+            .color(MUTED)
+            .align_x(Center),
+        open,
+    ]
+    .spacing(14)
+    .align_x(Center)
+    .max_width(480);
+    let recents = app.recents();
+    if !recents.is_empty() {
+        let list = recents.into_iter().fold(column![].spacing(4).width(Fill), |list, path| {
+            let line = row![
+                text(folder_name(path)).size(13).width(Fill),
+                text(path.display().to_string()).size(11).color(FAINT)
+            ]
+            .spacing(10)
+            .align_y(Center);
+            list.push(
+                button(line)
+                    .width(Fill)
+                    .padding(10)
+                    .style(|_, status| toggle(false, status))
+                    .on_press(Message::RepositoryPicked(Some(path.to_owned()))),
+            )
+        });
+        content = content.push(card(column![heading("Recent"), list].spacing(8)));
+    }
+    content.into()
+}
+
 fn sidebar(app: &App) -> Element<'_, Message> {
-    let label = app.repo_label();
-    let name = Path::new(&label)
-        .file_name()
-        .map_or(label.clone(), |name| name.to_string_lossy().into_owned());
-    let tab = |title: &'static str, tab: Tab| {
-        button(text(title).size(13).width(Fill).align_x(Center))
-            .padding([6, 10])
+    let place = |title: &'static str, tab: Tab| {
+        button(text(title).size(13))
+            .padding([7, 10])
             .width(Fill)
             .style(move |_, status| toggle(app.tab() == tab, status))
             .on_press(Message::TabSelected(tab))
     };
+    let repository = button(
+        row![
+            text(folder_name(Path::new(&app.repo_label()))).size(12).color(MUTED),
+            text("switch").size(11).color(FAINT)
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding(0)
+    .style(button::text)
+    .on_press(Message::OpenPressed);
+    let new = button(text("New change").size(13).width(Fill).align_x(Center))
+        .padding([8, 10])
+        .width(Fill)
+        .style(|_, status| solid(ACCENT, status))
+        .on_press(Message::NewPressed);
+    let viewing = app.tab() == Tab::Runs;
     let rows = app.run_rows();
     let runs: Element<'_, Message> = if rows.is_empty() {
-        text("Runs you start appear here.").size(12).color(MUTED).into()
-    } else {
-        scroll(rows.into_iter().fold(column![].spacing(4), |list, run| list.push(run_card(run))))
-            .spacing(6)
+        container(text("Changes you start appear here.").size(12).color(FAINT))
             .height(Fill)
             .into()
+    } else {
+        let cards = rows.into_iter().map(|run| run_card(run, viewing));
+        scroll(Column::with_children(cards).spacing(4)).spacing(6).height(Fill).into()
     };
     let content = column![
-        column![text("Ralph").size(22), text(name).size(12).color(MUTED)].spacing(2),
-        row![tab("Runs", Tab::Runs), tab("Repository", Tab::Repository)].spacing(4),
-        heading("Runs"),
+        column![text("Ralph").size(22), repository].spacing(2),
+        new,
+        heading("Changes"),
         runs,
+        column![place("Settings", Tab::Repository), place("Agents", Tab::Agents)].spacing(2),
     ]
     .spacing(14);
     container(content)
@@ -93,9 +160,9 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-fn run_card<'a>(run: RunRow) -> Element<'a, Message> {
+fn run_card<'a>(run: RunRow, viewing: bool) -> Element<'a, Message> {
     let (label, color) = status_look(run.status);
-    let selected = run.selected;
+    let selected = run.selected && viewing;
     let content = column![
         text(clipped(&run.prompt, 64)).size(13),
         row![
@@ -115,55 +182,86 @@ fn run_card<'a>(run: RunRow) -> Element<'a, Message> {
         .into()
 }
 
-fn runs_page(app: &App) -> Element<'_, Message> {
-    let run: Element<'_, Message> = match app.selected_state() {
-        Some(state) => run_view(app, state),
-        None => empty_state(),
-    };
-    column![composer(app), run].spacing(16).into()
-}
-
-fn composer(app: &App) -> Element<'_, Message> {
-    let input = text_input("What should Ralph build?", app.prompt())
+fn new_page(app: &App) -> Element<'_, Message> {
+    let input = text_input("Add a CSV export to the orders page", app.prompt())
         .on_input(Message::PromptChanged)
         .on_submit(Message::StartPressed)
-        .padding(10)
+        .padding(12)
+        .size(15)
         .style(field);
-    let start = button(text("Start run").size(14))
-        .padding([10, 18])
+    let start = button(text("Start").size(14))
+        .padding([11, 22])
         .style(|_, status| solid(ACCENT, status))
         .on_press(Message::StartPressed);
-    let auto = checkbox(app.auto())
-        .label("Run without stopping for questions or approvals")
-        .size(16)
-        .text_size(13)
-        .style(tick)
-        .on_toggle(Message::AutoToggled);
-    let pause = checkbox(app.pause())
-        .label("Pause after each slice")
-        .size(16)
-        .text_size(13)
-        .style(tick)
-        .on_toggle(Message::PauseToggled);
-    let mut content = column![row![input, start].spacing(8), row![auto, pause].spacing(20)].spacing(10);
+    let option = |label: &'static str, on: bool, toggled: fn(bool) -> Message| {
+        checkbox(on).label(label).size(16).text_size(13).style(tick).on_toggle(toggled)
+    };
+    let mut composer = column![
+        text("What should Ralph build?").size(22),
+        text("Say it the way you would to a teammate. Ralph asks about anything it cannot work out, shows you the design before building, and opens draft pull requests at the end.")
+            .size(13)
+            .color(MUTED),
+        row![input, start].spacing(8),
+        row![
+            option("Don't stop for questions or approvals", app.auto(), Message::AutoToggled),
+            option("Check in with me after each slice", app.pause(), Message::PauseToggled)
+        ]
+        .spacing(20),
+    ]
+    .spacing(12);
     if let Some(error) = app.error() {
+        composer = composer.push(text(error.to_owned()).size(13).color(BAD));
+    }
+    let mut page = column![card(composer)].spacing(12).max_width(PAGE_WIDTH);
+    if app.environment_lines().is_empty() {
+        page = page.push(setup_card(app, false));
+    }
+    container(page).center_x(Fill).padding(Padding::ZERO.top(48)).into()
+}
+
+fn setup_card(app: &App, done: bool) -> Element<'_, Message> {
+    let hint = text_input(
+        "Optional: anything Ralph should know, like \"start it the way bin/dev does\"",
+        app.setup_hint(),
+    )
+    .on_input(Message::SetupHintChanged)
+    .on_submit(Message::SetupPressed)
+    .padding(9)
+    .style(field);
+    let action = if done { "Redo setup" } else { "Set up" };
+    let go = button(text(action).size(14)).padding([9, 16]).on_press(Message::SetupPressed);
+    let go = if done {
+        go.style(|_, status| outline(INK, status))
+    } else {
+        go.style(|_, status| solid(ACCENT, status))
+    };
+    let mut content = column![heading("Starting your app")].spacing(12);
+    if done {
+        content = content.push(pairs(app.environment_lines(), true));
+    } else {
+        content = content.push(
+            text("Ralph doesn't know how to start your app yet, so it can't check its work in it or record a demo. Set up reads the repository, works out how to start it, tries that, and asks you before saving.")
+                .size(13)
+                .color(MUTED),
+        );
+    }
+    content = content.push(row![hint, go].spacing(8));
+    if let Some(error) = app.error().filter(|_| done) {
         content = content.push(text(error.to_owned()).size(13).color(BAD));
     }
     card(content).into()
 }
 
-fn empty_state<'a>() -> Element<'a, Message> {
-    let message = column![
-        text("No run selected").size(18),
-        text("Describe a change above. Ralph asks what it needs to know, designs it, builds it test first in small slices, checks it against your flows and opens the pull requests.")
-            .size(14)
-            .color(MUTED)
-            .align_x(Center),
-    ]
-    .spacing(8)
-    .align_x(Center)
-    .max_width(520);
-    container(message).center(Fill).into()
+fn pairs(lines: &[String], code: bool) -> Column<'_, Message> {
+    lines.iter().fold(column![].spacing(8), |list, line| {
+        let (name, detail) = line.split_once(": ").unwrap_or((line.as_str(), ""));
+        let detail = if code {
+            text(detail).size(12).font(Font::MONOSPACE)
+        } else {
+            text(detail).size(13)
+        };
+        list.push(row![text(name).size(13).width(104), detail.color(MUTED).width(Fill)].spacing(10))
+    })
 }
 
 fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
@@ -176,7 +274,7 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         .spacing(12)
         .align_y(Center);
     if app.can_cancel() {
-        let cancel = button(text("Cancel run").size(13))
+        let cancel = button(text("Stop").size(13))
             .padding([8, 14])
             .style(|_, status| outline(BAD, status))
             .on_press(Message::CancelPressed);
@@ -190,6 +288,9 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
     let mut main = column![].spacing(16).width(Fill).height(Fill);
     if let Some(error) = &state.error {
         main = main.push(card(text(error.as_str()).size(13).color(BAD)));
+    }
+    if let Some(error) = app.error() {
+        main = main.push(text(error.to_owned()).size(13).color(BAD));
     }
     let asking = app.waiting().is_some();
     match app.waiting() {
@@ -213,7 +314,7 @@ fn note_form(app: &App) -> Element<'_, Message> {
     let (hint, action) = if app.can_cancel() {
         ("Tell Ralph something to keep in mind from here on", "Send note")
     } else {
-        ("Ask for a change to this run, or say how to continue it", "Follow up")
+        ("Ask for more, or say how to pick this back up", "Follow up")
     };
     let note = text_input(hint, app.note())
         .on_input(Message::NoteChanged)
@@ -380,7 +481,12 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
         Tone::Phase => container(text(entry.text.to_uppercase()).size(11).color(ACCENT))
             .padding(Padding::ZERO.top(8))
             .into(),
-        Tone::Plain => text(entry.text.as_str()).size(12).font(Font::MONOSPACE).color(INK).into(),
+        Tone::Plain if entry.text.starts_with("tool: ") => text(&entry.text["tool: ".len()..])
+            .size(11)
+            .font(Font::MONOSPACE)
+            .color(FAINT)
+            .into(),
+        Tone::Plain => text(entry.text.as_str()).size(13).color(INK).into(),
         Tone::Quiet => text(entry.text.as_str()).size(12).color(FAINT).into(),
         Tone::Good => marked(GOOD, INK),
         Tone::Bad => marked(BAD, BAD),
@@ -466,91 +572,138 @@ fn hue(tone: Tone) -> Color {
     }
 }
 
-fn repository_page(app: &App) -> Element<'_, Message> {
-    let pairs = |lines: &'_ [String]| {
-        lines.iter().fold(column![].spacing(8), |list, line| {
-            let (name, detail) = line.split_once(": ").unwrap_or((line.as_str(), ""));
-            list.push(
-                row![
-                    text(name.to_owned()).size(13).width(96),
-                    text(detail.to_owned()).size(13).color(MUTED).width(Fill)
-                ]
-                .spacing(10),
-            )
-        })
-    };
-    let section = |title: &'static str, hint: &'static str, lines: &'_ [String]| {
-        let body: Element<'_, Message> = if lines.is_empty() {
-            text(hint).size(13).color(MUTED).into()
-        } else {
-            pairs(lines).into()
-        };
-        card(column![heading(title), body].spacing(12))
-    };
-    let flows = app.flow_lines().iter().fold(column![].spacing(6), |list, line| {
-        list.push(row![container(dot(ACCENT)).padding([5, 0]), text(line.as_str()).size(13)].spacing(8))
-    });
+fn settings_page<'a>(app: &'a App) -> Element<'a, Message> {
     let flows: Element<'_, Message> = if app.flow_lines().is_empty() {
-        text("No flows yet. Add one in .ralph/flows/<name>.toml and Ralph replays it to verify every change.")
+        text("None yet. A flow is something a person does in your app, step by step. Once Ralph can start your app, it writes flows as it builds and replays them all to check every change.")
             .size(13)
             .color(MUTED)
             .into()
     } else {
-        flows.into()
-    };
-    let settings = column![
-        section("Pipeline", "", app.pipeline_lines()),
-        section(
-            "Environment",
-            "No environment. Set [env] up in .ralph/config.toml so Ralph can start the app for flows and demos.",
-            app.environment_lines()
-        ),
-        card(column![heading("Flows"), flows].spacing(12)),
-        section("Repo profile", "", app.profile_lines()),
-    ]
-    .spacing(12);
-
-    let viewed = app.viewed_fragment();
-    let names = Row::with_children(app.fragment_rows().iter().map(|(name, source)| {
-        let selected = viewed.is_some_and(|(viewed, _)| viewed == name);
-        let label = if *source == "built-in" {
-            name.clone()
-        } else {
-            format!("{name} · {source}")
-        };
-        button(text(label).size(12))
-            .padding([4, 10])
-            .style(move |_, status| toggle(selected, status))
-            .on_press(Message::FragmentSelected(name.clone()))
+        app.flow_lines()
+            .iter()
+            .fold(column![].spacing(6), |list, line| {
+                list.push(row![container(dot(ACCENT)).padding([5, 0]), text(line.as_str()).size(13)].spacing(8))
+            })
             .into()
-    }))
-    .spacing(4)
-    .wrap()
-    .vertical_spacing(4);
-    let body: Element<'_, Message> = match viewed {
-        Some((name, body)) => column![
-            text(name.to_owned()).size(15),
-            scroll(text(body.to_owned()).size(12).font(Font::MONOSPACE))
-                .width(Fill)
-                .height(Fill),
-        ]
-        .spacing(8)
-        .into(),
-        None => {
-            text("Pick a fragment to read it. To change one, save your own as .ralph/fragments/<name>.md; a new name adds a new fragment.")
-                .size(13)
-                .color(MUTED)
-                .into()
-        }
     };
-    let fragments = card(column![heading("Prompt fragments"), names, body].spacing(12)).height(Fill);
-
-    row![
-        scroll(settings).width(FillPortion(1)).height(Fill),
-        container(fragments).width(FillPortion(1)).height(Fill)
+    let section = |title: &'static str, about: &'static str, body: Element<'a, Message>| {
+        card(column![column![heading(title), text(about).size(12).color(FAINT)].spacing(4), body].spacing(12))
+    };
+    let page = column![
+        text("Settings").size(22),
+        setup_card(app, !app.environment_lines().is_empty()),
+        section("Flows", "What Ralph replays in your app before and after each change.", flows),
+        section(
+            "Checks",
+            "The commands a change has to pass, found in this repository.",
+            pairs(app.profile_lines(), true).into()
+        ),
+        section(
+            "Steps",
+            "What every change goes through, in order.",
+            pairs(app.pipeline_lines(), false).into()
+        ),
     ]
-    .spacing(16)
-    .into()
+    .spacing(12)
+    .max_width(PAGE_WIDTH);
+    scroll(container(page).center_x(Fill)).height(Fill).into()
+}
+
+fn agents_page(app: &App) -> Element<'_, Message> {
+    let viewed = app.viewed_fragment();
+    let entry = |info: &'_ ralph_core::fragments::FragmentInfo| -> Element<'_, Message> {
+        let selected = viewed.is_some_and(|viewed| viewed.name == info.name);
+        let title = info.title.strip_prefix(SHARED).unwrap_or(&info.title).to_owned();
+        let mut line = row![text(title).size(13).width(Fill)].spacing(8).align_y(Center);
+        if info.source != FragmentSource::Builtin {
+            line = line.push(pill("edited", ACCENT));
+        }
+        button(line)
+            .width(Fill)
+            .padding([7, 10])
+            .style(move |_, status| toggle(selected, status))
+            .on_press(Message::FragmentSelected(info.name.clone()))
+            .into()
+    };
+    let (shared, agents): (Vec<_>, Vec<_>) = app.fragment_rows().iter().partition(|info| info.title.starts_with(SHARED));
+    let list = column![
+        heading("Agents"),
+        Column::with_children(agents.into_iter().map(entry)).spacing(2),
+        heading("Shared by several agents"),
+        Column::with_children(shared.into_iter().map(entry)).spacing(2),
+    ]
+    .spacing(10);
+
+    let body: Element<'_, Message> = match viewed {
+        Some(viewed) => {
+            let source = match viewed.source {
+                FragmentSource::Builtin => "Built in. Save a change and it applies to this repository only.",
+                FragmentSource::User => "Yours, from ~/.config/ralph/fragments. Saving here applies to this repository only.",
+                FragmentSource::Repo => "Changed for this repository (.ralph/fragments). Commit the file to share it.",
+            };
+            let mut save = button(text("Save").size(14))
+                .padding([9, 18])
+                .style(|_, status| solid(ACCENT, status));
+            if app.edited() {
+                save = save.on_press(Message::FragmentSavePressed);
+            }
+            let mut actions = row![].spacing(8).align_y(Center);
+            let status = app.error().map(|error| (error, BAD)).or(app.notice().map(|notice| (notice, GOOD)));
+            actions = match status {
+                Some((message, color)) => actions.push(text(message.to_owned()).size(12).color(color).width(Fill)),
+                None => actions.push(space::horizontal()),
+            };
+            if app.can_reset() {
+                actions = actions.push(
+                    button(text("Use the built-in instructions").size(14))
+                        .padding([9, 14])
+                        .style(|_, status| outline(INK, status))
+                        .on_press(Message::FragmentResetPressed),
+                );
+            }
+            let editor = text_editor(app.editor())
+                .on_action(Message::FragmentEdited)
+                .font(Font::MONOSPACE)
+                .size(12)
+                .padding(12)
+                .height(Fill)
+                .style(|_, status| text_editor::Style {
+                    background: CANVAS.into(),
+                    border: Border {
+                        color: if matches!(status, text_editor::Status::Focused { .. }) { ACCENT } else { LINE },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    placeholder: MUTED,
+                    value: INK,
+                    selection: tint(ACCENT),
+                });
+            column![
+                column![text(viewed.title.as_str()).size(18), text(source).size(12).color(FAINT)].spacing(4),
+                editor,
+                actions.push(save),
+            ]
+            .spacing(12)
+            .into()
+        }
+        None => container(
+            column![
+                text("What each agent is told").size(18),
+                text("Ralph hands each step to an agent with written instructions. Pick one to read it, change it to fit how your team works, and save. Words in {{ braces }} are filled in by Ralph for each change.")
+                    .size(13)
+                    .color(MUTED)
+                    .align_x(Center),
+            ]
+            .spacing(8)
+            .align_x(Center)
+            .max_width(460),
+        )
+        .center(Fill)
+        .into(),
+    };
+    row![scroll(list).width(AGENTS_WIDTH).height(Fill), card(body).height(Fill)]
+        .spacing(16)
+        .into()
 }
 
 fn age(at_ms: u64) -> String {
@@ -567,10 +720,10 @@ fn status_look(status: &str) -> (&'static str, Color) {
     match status {
         "running" => ("Running", ACCENT),
         "waiting" => ("Needs you", WARN),
-        "cancelling" => ("Cancelling", WARN),
+        "cancelling" => ("Stopping", WARN),
         "completed" => ("Completed", GOOD),
         "failed" => ("Failed", BAD),
-        "cancelled" => ("Cancelled", MUTED),
+        "cancelled" => ("Stopped", MUTED),
         _ => ("Pending", MUTED),
     }
 }

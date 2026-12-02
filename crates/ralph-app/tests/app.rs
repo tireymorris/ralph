@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iced::widget::text_editor;
 use iced::{Settings, Size};
 use iced_test::Simulator;
 use iced_test::selector::Candidate;
@@ -95,7 +96,7 @@ fn cancelling_the_selected_run_stops_it() {
     app.update(Message::CancelPressed);
     tick_until(&mut app, |app| app.selected_status() == Some("cancelled"));
 
-    assert!(shows(&app, "cancelled") && shows(&app, "Cancelled"));
+    assert!(shows(&app, "cancelled") && shows(&app, "Stopped"));
 }
 
 #[test]
@@ -150,7 +151,7 @@ fn the_repo_profile_is_shown_and_config_mistakes_are_reported() {
     std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
     assert!(
-        app.profile_lines().contains(&"test: cargo test --workspace (detected)".to_owned()),
+        app.profile_lines().contains(&"Test: cargo test --workspace (detected)".to_owned()),
         "{:?}",
         app.profile_lines()
     );
@@ -163,28 +164,100 @@ fn the_repo_profile_is_shown_and_config_mistakes_are_reported() {
 }
 
 #[test]
-fn fragments_are_listed_with_their_source_and_can_be_read() {
+fn agents_are_listed_by_what_they_do_and_their_instructions_can_be_changed_and_put_back() {
     let dir = ralph_core::testkit::git_repo();
-    std::fs::create_dir_all(dir.path().join(".ralph/fragments")).unwrap();
-    std::fs::write(dir.path().join(".ralph/fragments/tdd.md"), "our tdd rules").unwrap();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
-    app.update(Message::PromptChanged("p".into()));
-    app.update(Message::StartPressed);
-    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
-    let run = app.run_rows()[0].id.clone();
-
-    assert!(
-        app.fragment_rows().contains(&("tdd".to_owned(), "repo")),
-        "{:?}",
-        app.fragment_rows()
-    );
-    assert!(app.fragment_rows().contains(&("implement".to_owned(), "built-in")));
+    app.update(Message::TabSelected(Tab::Agents));
+    assert!(shows(&app, "Implementing") && shows(&app, "Test-first rules") && !shows(&app, "edited"));
 
     app.update(Message::FragmentSelected("tdd".into()));
-    assert_eq!(app.viewed_fragment(), Some(("tdd", "our tdd rules")));
+    assert!(shows(&app, "Shared: Test-first rules"));
+    assert!(app.editor().text().contains("test"), "the built-in instructions are loaded");
+    assert!(!app.edited() && !app.can_reset());
 
-    app.update(Message::RunSelected(run));
-    assert_eq!(app.viewed_fragment(), None);
+    app.update(Message::FragmentEdited(text_editor::Action::SelectAll));
+    let ours = text_editor::Edit::Paste(Arc::new("Our tdd rules.".into()));
+    app.update(Message::FragmentEdited(text_editor::Action::Edit(ours)));
+    assert!(app.edited());
+    app.update(Message::FragmentSavePressed);
+
+    let saved = std::fs::read_to_string(dir.path().join(".ralph/fragments/tdd.md")).unwrap();
+    assert_eq!(saved, "Our tdd rules.\n");
+    assert!(shows(&app, "edited") && shows(&app, "Use the built-in instructions"));
+    assert!(!app.edited());
+
+    app.update(Message::FragmentResetPressed);
+
+    assert!(!dir.path().join(".ralph/fragments/tdd.md").exists());
+    assert!(!shows(&app, "edited") && !app.editor().text().contains("Our tdd rules."));
+}
+
+#[test]
+fn instructions_that_cannot_be_used_are_not_saved_and_the_reason_is_shown() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    app.update(Message::FragmentSelected("tdd".into()));
+    app.update(Message::FragmentEdited(text_editor::Action::SelectAll));
+    let broken = text_editor::Edit::Paste(Arc::new("{% if %}".into()));
+    app.update(Message::FragmentEdited(text_editor::Action::Edit(broken)));
+
+    app.update(Message::FragmentSavePressed);
+
+    assert!(
+        app.error().is_some_and(|error| error.starts_with("fragment tdd:")),
+        "{:?}",
+        app.error()
+    );
+    assert!(!dir.path().join(".ralph/fragments").exists());
+}
+
+#[test]
+fn setting_up_from_settings_tries_how_to_start_the_app_and_saves_it_once_approved() {
+    let dir = ralph_core::testkit::git_repo();
+    let runner = MockRunner::with_lines(["x"]).writing("environment", "up = \"true\"\n");
+    let mut app = interactive_app(&dir, runner);
+    assert!(shows(&app, "Set up"), "a new repository is offered setup where a change is started");
+    app.update(Message::TabSelected(Tab::Repository));
+    assert!(shows(&app, "Set up") && !shows(&app, "Redo setup"));
+
+    app.update(Message::SetupHintChanged("like bin/dev".into()));
+    app.update(Message::SetupPressed);
+    tick_until(&mut app, waiting_for_approval);
+
+    assert_eq!((app.tab(), app.setup_hint()), (Tab::Runs, ""));
+    assert!(shows(&app, "Review the environment") && shows(&app, "setup"));
+    assert!(app.environment_lines().is_empty(), "nothing is saved before approval");
+
+    app.update(Message::ApprovePressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    app.update(Message::TabSelected(Tab::Repository));
+
+    assert!(
+        shows(&app, "Redo setup") && shows(&app, "Start") && shows(&app, "true"),
+        "{:?}",
+        shown(&app)
+    );
+    app.update(Message::NewPressed);
+    assert!(!shows(&app, "Set up"));
+}
+
+#[test]
+fn a_folder_that_is_not_a_repository_offers_to_open_one_and_remembers_it() {
+    let (folder, dir, config) = (
+        tempfile::tempdir().unwrap(),
+        ralph_core::testkit::git_repo(),
+        tempfile::tempdir().unwrap(),
+    );
+    let recents = config.path().join("ralph/recent");
+    let mut app = App::with_recents(Engine::open(folder.path()), recents.clone());
+    assert!(shows(&app, "Open a repository") && !shows(&app, "New change"));
+
+    app.update(Message::RepositoryPicked(Some(dir.path().to_owned())));
+
+    assert!(shows(&app, "What should Ralph build?") && shows(&app, "New change"));
+    assert_eq!(std::fs::read_to_string(&recents).unwrap(), dir.path().display().to_string());
+    let later = App::with_recents(Engine::open(folder.path()), recents);
+    assert_eq!(later.recents(), [dir.path()]);
 }
 
 #[test]
@@ -192,10 +265,7 @@ fn the_pipeline_is_shown() {
     let dir = ralph_core::testkit::git_repo();
     let app = app(&dir, MockRunner::with_lines(["x"]));
 
-    assert_eq!(
-        app.pipeline_lines()[1],
-        "design: agent, prompt fragment design, writes the design, waits for approval"
-    );
+    assert_eq!(app.pipeline_lines()[1], "design: Writes the design. Waits for your approval.");
 }
 
 #[test]
@@ -207,7 +277,7 @@ fn the_environment_is_shown_when_the_repository_configures_one() {
 
     let app = app(&dir, MockRunner::with_lines(["x"]));
 
-    assert_eq!(app.environment_lines()[0], "up: make dev");
+    assert_eq!(app.environment_lines()[0], "Start: make dev");
 }
 
 #[test]
@@ -342,15 +412,20 @@ fn the_activity_log_marks_phases_and_keeps_long_documents_out() {
 }
 
 #[test]
-fn the_repository_settings_have_their_own_tab() {
+fn a_change_is_written_on_its_own_screen_and_then_its_run_takes_over() {
     let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    assert_eq!(app.tab(), Tab::New);
+    assert!(shows(&app, "What should Ralph build?") && shows(&app, "Start"));
+
+    start(&mut app);
     assert_eq!(app.tab(), Tab::Runs);
+    assert!(!shows(&app, "What should Ralph build?"));
 
-    app.update(Message::FragmentSelected("tdd".into()));
-    assert_eq!(app.tab(), Tab::Repository);
-
-    app.update(Message::TabSelected(Tab::Runs));
+    app.update(Message::NewPressed);
+    assert!(shows(&app, "What should Ralph build?"));
+    let run = app.run_rows()[0].id.clone();
+    app.update(Message::RunSelected(run));
     assert_eq!(app.tab(), Tab::Runs);
 }
 
@@ -503,23 +578,26 @@ fn feedback_typed_on_a_finished_run_adds_a_slice_to_it() {
 
 fn on_screen(capability: Capability) -> &'static str {
     match capability {
-        Capability::StartRun => "Start run",
-        Capability::CancelRun => "Cancel run",
+        Capability::StartRun => "Start",
+        Capability::CancelRun => "Stop",
         Capability::AnswerQuestions => "Send answers",
         Capability::Approve => "Approve",
         Capability::Revise => "Request changes",
+        Capability::SetUp => "Set up",
+        Capability::SaveFragment => "Save",
+        Capability::ResetFragment => "Use the built-in instructions",
         Capability::Steer => "Send note",
         Capability::FollowUp => "Follow up",
-        Capability::ListRuns => "RUNS",
+        Capability::ListRuns => "CHANGES",
         Capability::ShowRun => "Completed",
         Capability::ListSlices => "SLICES",
         Capability::ShowPrototype => "SCREENSHOTS",
         Capability::WatchRun => "ACTIVITY",
-        Capability::ShowProfile => "REPO PROFILE",
-        Capability::ListFragments => "PROMPT FRAGMENTS",
-        Capability::ShowFragment => "my tdd rules",
-        Capability::ShowPipeline => "PIPELINE",
-        Capability::ShowEnvironment => "ENVIRONMENT",
+        Capability::ShowProfile => "CHECKS",
+        Capability::ListFragments => "AGENTS",
+        Capability::ShowFragment => "Shared: Test-first rules",
+        Capability::ShowPipeline => "STEPS",
+        Capability::ShowEnvironment => "STARTING YOUR APP",
         Capability::ListFlows => "FLOWS",
         Capability::ShowFlowResults => "FLOW RESULTS",
         Capability::ShowDifferences => "DIFFERENCES",
@@ -542,6 +620,7 @@ fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
         .drawing("page.png")
         .committing();
     let mut app = interactive_app(&dir, runner);
+    seen.extend(shown(&app));
     start(&mut app);
     tick_until(&mut app, |app| matches!(app.waiting(), Some(Waiting::Answers { .. })));
     seen.extend(shown(&app));
@@ -553,6 +632,8 @@ fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
         app.update(Message::ApprovePressed);
     }
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    seen.extend(shown(&app));
+    app.update(Message::TabSelected(Tab::Repository));
     seen.extend(shown(&app));
     app.update(Message::FragmentSelected("tdd".into()));
     seen.extend(shown(&app));

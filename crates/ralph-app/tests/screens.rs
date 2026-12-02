@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use iced::{Font, Settings, Size};
 use iced_test::Simulator;
-use ralph_app::app::{App, Message};
+use ralph_app::app::{App, Message, Tab};
 use ralph_app::view::{WINDOW, theme, view};
 use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::runner::{MOCK_DESIGN, MockRunner};
@@ -107,8 +107,20 @@ fn the_screens_a_person_sees_from_an_empty_repository_to_a_built_stack() {
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     shoot(&app, "07-completed-stack");
 
+    app.update(Message::TabSelected(Tab::Agents));
+    shoot(&app, "08-agents");
     app.update(Message::FragmentSelected("implement".into()));
-    shoot(&app, "08-fragment");
+    shoot(&app, "12-agent-instructions");
+    app.update(Message::TabSelected(Tab::Repository));
+    shoot(&app, "13-settings-before-setup");
+    app.update(Message::NewPressed);
+    shoot(&app, "14-new-change-with-runs");
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let recents = elsewhere.path().join("recent");
+    fs::write(&recents, format!("{}\n/Users/sam/code/storefront", dir.path().display())).unwrap();
+    let welcome = App::with_recents(ralph_core::engine::Engine::open(elsewhere.path()), recents);
+    shoot(&welcome, "15-welcome");
 }
 
 #[test]
@@ -146,4 +158,24 @@ fn the_screens_for_differences_and_a_demo() {
     start(&mut app, "Rename the export");
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     shoot(&app, "11-two-runs");
+    app.update(Message::TabSelected(Tab::Repository));
+    shoot(&app, "16-settings-after-setup");
+}
+
+#[test]
+fn the_screens_for_setting_up() {
+    if out().is_none() {
+        return;
+    }
+    let dir = git_repo();
+    let environment = "up = \"bin/dev --port $RALPH_PORT\"\nready = \"true\"\nurl = \"http://localhost:{port}\"\n";
+    let runner = MockRunner::with_lines(["Read Procfile.dev and bin/dev", "Started Rails and Vite on a free port"])
+        .writing("environment", environment.replace("bin/dev --port $RALPH_PORT", "true"))
+        .writing_file(".ralph/flows/sign-in.toml", "[[step]]\nrun = \"true\"\nsnapshot = \"signed-in\"\n");
+    let mut app = app(dir.path(), runner);
+    app.update(Message::SetupHintChanged("start it the way ~/bin/dev does, without ngrok".into()));
+    shoot(&app, "17-new-change-offers-setup");
+    app.update(Message::SetupPressed);
+    tick_until(&mut app, waiting_on("environment"));
+    shoot(&app, "18-setup-approval");
 }

@@ -1,17 +1,23 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use iced::widget::markdown;
+use iced::widget::{markdown, text_editor};
 use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::Engine;
+use ralph_core::fragments::{FragmentDetail, FragmentInfo, FragmentSource};
 use ralph_core::id::RunId;
 use ralph_core::present;
 pub use ralph_core::present::{Entry, Section, Step, Tone};
 use ralph_core::state::{RunState, RunSummary, Waiting};
 
+const RECENTS: usize = 8;
+const SETUP_STEPS: [&str; 1] = ["setup"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    New,
     Runs,
     Repository,
+    Agents,
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +32,14 @@ pub enum Message {
     FeedbackChanged(String),
     RevisePressed,
     ApprovePressed,
+    NewPressed,
+    SetupHintChanged(String),
+    SetupPressed,
+    FragmentEdited(text_editor::Action),
+    FragmentSavePressed,
+    FragmentResetPressed,
+    OpenPressed,
+    RepositoryPicked(Option<PathBuf>),
     NoteChanged(String),
     NotePressed,
     RunSelected(RunId),
@@ -64,12 +78,27 @@ pub struct App {
     pipeline_lines: Vec<String>,
     environment_lines: Vec<String>,
     flow_lines: Vec<String>,
-    fragment_rows: Vec<(String, &'static str)>,
-    viewed_fragment: Option<(String, String)>,
+    fragment_rows: Vec<FragmentInfo>,
+    viewed: Option<FragmentDetail>,
+    editor: text_editor::Content,
+    setup_hint: String,
+    notice: Option<String>,
+    recents: Vec<PathBuf>,
+    recents_file: Option<PathBuf>,
 }
 
 impl App {
     pub fn new(engine: Engine) -> Self {
+        Self::start(engine, None)
+    }
+
+    pub fn with_recents(engine: Engine, file: PathBuf) -> Self {
+        Self::start(engine, Some(file))
+    }
+
+    fn start(engine: Engine, recents_file: Option<PathBuf>) -> Self {
+        let listed = recents_file.as_ref().and_then(|file| std::fs::read_to_string(file).ok());
+        let recents = listed.unwrap_or_default().lines().map(PathBuf::from).collect();
         let mut app = Self {
             engine,
             runs: Vec::new(),
@@ -77,7 +106,7 @@ impl App {
             log: Vec::new(),
             review: None,
             phases: Vec::new(),
-            tab: Tab::Runs,
+            tab: Tab::New,
             next_seq: 0,
             prompt: String::new(),
             auto: false,
@@ -91,13 +120,82 @@ impl App {
             environment_lines: Vec::new(),
             flow_lines: Vec::new(),
             fragment_rows: Vec::new(),
-            viewed_fragment: None,
+            viewed: None,
+            editor: text_editor::Content::new(),
+            setup_hint: String::new(),
+            notice: None,
+            recents,
+            recents_file,
         };
-        app.refresh();
-        if let Some(latest) = app.runs.first().map(|run| run.id.clone()) {
-            app.select(latest);
-        }
+        app.arrive();
         app
+    }
+
+    fn arrive(&mut self) {
+        self.selected = None;
+        self.log.clear();
+        self.next_seq = 0;
+        self.viewed = None;
+        self.tab = Tab::New;
+        self.error = None;
+        self.notice = None;
+        if self.is_repository() {
+            let repo = self.engine.repo().to_owned();
+            self.recents.retain(|known| *known != repo);
+            self.recents.insert(0, repo);
+            self.recents.truncate(RECENTS);
+            if let Some(file) = &self.recents_file {
+                let listed: Vec<String> = self.recents.iter().map(|path| path.display().to_string()).collect();
+                let _ = file.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::write(file, listed.join("\n"));
+            }
+        }
+        self.refresh();
+        if let Some(latest) = self.runs.first().map(|run| run.id.clone()) {
+            self.tab = Tab::Runs;
+            self.select(latest);
+        }
+    }
+
+    pub fn is_repository(&self) -> bool {
+        self.engine.is_repository()
+    }
+
+    pub fn recents(&self) -> Vec<&Path> {
+        let here = self.engine.repo();
+        self.recents.iter().map(PathBuf::as_path).filter(|path| *path != here).collect()
+    }
+
+    pub fn setup_hint(&self) -> &str {
+        &self.setup_hint
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    pub fn editor(&self) -> &text_editor::Content {
+        &self.editor
+    }
+
+    pub fn edited(&self) -> bool {
+        let viewed = self.viewed.as_ref();
+        viewed.is_some_and(|viewed| viewed.text.trim_end() != self.editor.text().trim_end())
+    }
+
+    pub fn can_reset(&self) -> bool {
+        self.viewed.as_ref().is_some_and(|viewed| viewed.source == FragmentSource::Repo)
+    }
+
+    fn view_fragment(&mut self, name: &str) {
+        match self.engine.fragments().and_then(|fragments| fragments.get(name)) {
+            Ok(fragment) => {
+                self.editor = text_editor::Content::with_text(&fragment.text);
+                self.viewed = Some(fragment);
+                self.tab = Tab::Agents;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
     }
 
     pub fn update(&mut self, message: Message) {
@@ -113,6 +211,7 @@ impl App {
                     pause: self.pause,
                 }) {
                     self.prompt.clear();
+                    self.tab = Tab::Runs;
                     self.select(run);
                 }
             }
@@ -169,18 +268,57 @@ impl App {
                 }
             }
             Message::RunSelected(run) => {
-                self.viewed_fragment = None;
                 self.tab = Tab::Runs;
                 self.select(run);
             }
-            Message::FragmentSelected(name) => match self.engine.fragments().and_then(|fragments| fragments.get(&name)) {
-                Ok(fragment) => {
-                    self.viewed_fragment = Some((fragment.name, fragment.text));
-                    self.tab = Tab::Repository;
+            Message::FragmentSelected(name) => self.view_fragment(&name),
+            Message::FragmentEdited(action) => {
+                self.notice = None;
+                self.editor.perform(action);
+            }
+            Message::FragmentSavePressed => {
+                if let Some(name) = self.viewed.as_ref().map(|viewed| viewed.name.clone()) {
+                    let text = self.editor.text();
+                    if self.dispatch(Command::SaveFragment { name: name.clone(), text }).is_some() {
+                        self.view_fragment(&name);
+                        self.notice = Some("Saved for this repository. Later runs use it.".into());
+                    }
                 }
-                Err(error) => self.error = Some(error.to_string()),
-            },
-            Message::TabSelected(tab) => self.tab = tab,
+            }
+            Message::FragmentResetPressed => {
+                if let Some(name) = self.viewed.as_ref().map(|viewed| viewed.name.clone())
+                    && self.dispatch(Command::ResetFragment { name: name.clone() }).is_some()
+                {
+                    self.view_fragment(&name);
+                    self.notice = Some("Back to the built-in instructions.".into());
+                }
+            }
+            Message::NewPressed => {
+                self.tab = Tab::New;
+                self.error = None;
+            }
+            Message::SetupHintChanged(hint) => self.setup_hint = hint,
+            Message::SetupPressed => {
+                let command = Command::SetUp {
+                    hint: self.setup_hint.clone(),
+                    auto: false,
+                };
+                if let Some(Outcome::RunStarted { run }) = self.dispatch(command) {
+                    self.setup_hint.clear();
+                    self.tab = Tab::Runs;
+                    self.select(run);
+                }
+            }
+            Message::OpenPressed | Message::RepositoryPicked(None) => {}
+            Message::RepositoryPicked(Some(repo)) => {
+                self.engine = Engine::open(repo);
+                self.arrive();
+            }
+            Message::TabSelected(tab) => {
+                self.tab = tab;
+                self.error = None;
+                self.notice = None;
+            }
             Message::Opened(target) => self.error = open::that_detached(&target).err().map(|error| format!("{target}: {error}")),
             Message::Tick => self.refresh(),
         }
@@ -203,8 +341,9 @@ impl App {
     }
 
     pub fn steps(&self) -> Vec<(String, Step)> {
+        let setup: Vec<String> = SETUP_STEPS.map(String::from).to_vec();
         self.selected_state()
-            .map(|state| present::steps(&self.phases, state))
+            .map(|state| present::steps(if state.setup.is_some() { &setup } else { &self.phases }, state))
             .unwrap_or_default()
     }
 
@@ -260,12 +399,12 @@ impl App {
         &self.flow_lines
     }
 
-    pub fn fragment_rows(&self) -> &[(String, &'static str)] {
+    pub fn fragment_rows(&self) -> &[FragmentInfo] {
         &self.fragment_rows
     }
 
-    pub fn viewed_fragment(&self) -> Option<(&str, &str)> {
-        self.viewed_fragment.as_ref().map(|(name, text)| (name.as_str(), text.as_str()))
+    pub fn viewed_fragment(&self) -> Option<&FragmentDetail> {
+        self.viewed.as_ref()
     }
 
     pub fn repo_label(&self) -> String {
@@ -345,7 +484,7 @@ impl App {
             Err(error) => vec![error.to_string()],
         };
         if let Ok(fragments) = self.engine.fragments() {
-            self.fragment_rows = fragments.list().into_iter().map(|f| (f.name, f.source.label())).collect();
+            self.fragment_rows = fragments.list();
         }
         match self.engine.runs() {
             Ok(runs) => self.runs = runs,
@@ -366,11 +505,23 @@ impl App {
                 (content, items)
             });
         }
-        let Some(run) = &self.selected else { return };
-        if let Ok(records) = self.engine.events(run, self.next_seq) {
+        let Some(run) = self.selected.clone() else { return };
+        let worktree = self.selected_state().and_then(|state| state.worktree.clone());
+        let places: Vec<String> = worktree
+            .into_iter()
+            .chain([self.engine.repo().to_owned()])
+            .map(|path| path.display().to_string())
+            .collect();
+        if let Ok(records) = self.engine.events(&run, self.next_seq) {
             for record in records {
                 self.next_seq = record.seq + 1;
-                self.log.extend(Entry::of(&record.event));
+                let entry = Entry::of(&record.event).map(|mut entry| {
+                    for place in &places {
+                        entry.text = entry.text.replace(&format!("{place}/"), "").replace(place.as_str(), ".");
+                    }
+                    entry
+                });
+                self.log.extend(entry);
             }
         }
     }

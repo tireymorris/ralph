@@ -1,17 +1,60 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ralph_app::app::{App, Message};
 use ralph_app::view::{WINDOW, theme, view};
 use ralph_core::engine::Engine;
+use ralph_core::workspace::CONFIG_DIR_ENV;
 
 const REFRESH: Duration = Duration::from_millis(300);
+const RECENTS_FILE: &str = "recent";
+const HELP: &str = "\
+Ralph takes a change from a sentence to draft pull requests.
+
+Usage: ralph [REPOSITORY]
+
+Opens the app on REPOSITORY, or on the current folder when it is a git repository, or on the
+repository you last had open. Everything else happens in the window:
+
+  New change   say what to build; Ralph asks, designs, builds test first and checks its work
+  Changes      follow one, answer its questions, approve or send back what it shows you
+  Settings     let Ralph work out how to start your app, and see its flows, checks and steps
+  Agents       read and change the instructions each agent is given
+
+  -h, --help      Print this help
+  -V, --version   Print the version";
 
 fn main() -> ExitCode {
     if let Some(code) = ralph_core::worker::run_if_requested(std::env::args_os()) {
         return ExitCode::from(code as u8);
     }
-    let repo = std::env::args_os().nth(1).map_or_else(|| ".".into(), std::path::PathBuf::from);
+    let asked = std::env::args().nth(1);
+    match asked.as_deref() {
+        Some("--version" | "-V") => {
+            println!("ralph {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h") => {
+            println!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    let recents = std::env::var_os(CONFIG_DIR_ENV)
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join("ralph")))
+        .map(|dir| dir.join(RECENTS_FILE));
+    let last = || {
+        let listed = recents.as_ref().and_then(|file| std::fs::read_to_string(file).ok())?;
+        listed.lines().next().map(PathBuf::from).filter(|path| path.is_dir())
+    };
+    let here = PathBuf::from(".");
+    let repo = match asked {
+        Some(repo) => PathBuf::from(repo),
+        None if ralph_core::git::is_repository(&here) => here,
+        None => last().unwrap_or(here),
+    };
     let repo = match std::path::absolute(&repo) {
         Ok(repo) => repo,
         Err(error) => {
@@ -19,7 +62,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = iced::application(move || App::new(Engine::open(repo.clone())), update, view)
+    let open = move || match &recents {
+        Some(file) => App::with_recents(Engine::open(repo.clone()), file.clone()),
+        None => App::new(Engine::open(repo.clone())),
+    };
+    let result = iced::application(open, update, view)
         .title("Ralph")
         .theme(|_: &App| theme())
         .window(window())
@@ -48,6 +95,13 @@ fn window() -> iced::window::Settings {
     }
 }
 
-fn update(app: &mut App, message: Message) {
+fn update(app: &mut App, message: Message) -> iced::Task<Message> {
+    if matches!(message, Message::OpenPressed) {
+        let picked = rfd::AsyncFileDialog::new().set_title("Open a repository").pick_folder();
+        return iced::Task::perform(picked, |folder| {
+            Message::RepositoryPicked(folder.map(|folder| folder.path().to_owned()))
+        });
+    }
     app.update(message);
+    iced::Task::none()
 }

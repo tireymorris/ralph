@@ -1,6 +1,6 @@
 # Ralph v2
 
-Ralph takes a prompt to a ready-to-submit stack of pull requests. An engine in code decides the steps and what counts as passing; coding agents do the parts that need judgment.
+Ralph is a desktop app that takes a sentence about what to build to a ready-to-submit stack of draft pull requests. An engine in code decides the steps and what counts as passing; coding agents do the parts that need judgment.
 
 v2 is a rebuild in Rust. The v1 Go implementation lives on `main`.
 
@@ -9,10 +9,10 @@ v2 is a rebuild in Rust. The v1 Go implementation lives on `main`.
 You need [Rust](https://rustup.rs) 1.90 or newer and git. Then:
 
 ```bash
-cargo install --locked --git https://github.com/tireymorris/ralph --branch v2 ralph-cli ralph-app
+cargo install --locked --git https://github.com/tireymorris/ralph --branch v2 ralph-app
 ```
 
-This builds and installs two programs into `~/.cargo/bin` (a couple of minutes the first time): `ralph`, the CLI for agents and scripts, and `ralph-app`, the desktop app for people. Run the same command again to update, and `cargo uninstall ralph-cli ralph-app` to remove them. If `ralph` is not found afterwards, add `~/.cargo/bin` to your `PATH`.
+This builds `ralph-app` into `~/.cargo/bin` (a couple of minutes the first time). Run the same command again to update, and `cargo uninstall ralph-app` to remove it. If `ralph-app` is not found afterwards, add `~/.cargo/bin` to your `PATH`.
 
 Ralph drives other tools as it works. Install the ones for the parts you want:
 
@@ -23,48 +23,19 @@ Ralph drives other tools as it works. Install the ones for the parts you want:
 | Chrome or Chromium | Flows that use a browser. |
 | `ffmpeg` | The demo video. Without it you still get screenshots and a transcript. |
 
-To check the install without spending anything on agents, try a run with the built-in mock agent in any git repository:
-
-```bash
-ralph --version
-RALPH_RUNNER=mock ralph start --auto "try it"     # prints a run id
-ralph watch <id>                                  # ends with "completed"
-```
-
-Ralph keeps its state in `.ralph/state/` inside the repository and hides it from git itself; there is nothing else to set up.
+To try it without spending anything on agents, start it with the built-in mock agent: `RALPH_RUNNER=mock ralph-app`.
 
 ## Use
 
-From the command line:
+Run `ralph-app`. It opens the repository you start it in, or the last one you used; **Open a repository** and the **switch** link under the name pick another. Ralph keeps its state in `.ralph/state/` inside the repository and hides it from git itself.
 
-```bash
-ralph start "add a thing"         # prints the run id; --auto skips questions and approvals,
-                                  # --pause-per-slice waits after each slice
-ralph watch <id>                  # stream events; exit 0 completed, 1 failed, 2 waiting for you
-ralph answer <id> "a" "b"         # answer its questions, in order
-ralph approve <id>                # approve what it waits on
-ralph revise <id> "..."           # or send it back with feedback
-ralph steer <id> "..."            # note for a run underway; the agent restarts its step with it
-ralph follow-up <id> "..."        # change a finished run (one more slice) or continue a stopped one
-ralph list | show <id> | cancel <id>
-ralph slices | prototype | flows | differences | demo <id>
-ralph profile show                # detected commands and convention files
-ralph pipeline show | env show | flow list | fragment list | fragment show <name>
-```
+1. **Set up, once per repository.** Ralph checks its work in your running app, so it has to know how to start it. Press **Set up**: an agent reads the repository, works out how to start the app, starts it, writes a few starter flows and replays them, then shows you what it found. Approve and it is saved to `.ralph/config.toml`. Add a hint first if there is something the repository does not say, like "start it the way bin/dev does". You can skip this; Ralph then builds and tests but cannot check the running app or record a demo.
+2. **New change.** Say what to build the way you would to a teammate and press **Start**. The two boxes run it without stopping for questions or approvals, or check in with you after each slice.
+3. **Follow it.** Pick a change in the sidebar. The chips show which step it is on and **Activity** is its live log. Results collect on the right: slices, flow results, differences, the demo, screenshots and pull requests.
+4. **Reply when it needs you.** A card appears: answer its questions, or read what it wrote and press **Approve** or **Request changes**.
+5. **Steer it.** **Send note** tells a working change something to keep in mind; the agent restarts its step with it. **Follow up** asks a finished change for more (one more slice and pull request) or picks a failed or stopped one back up where it left off. **Stop** ends one.
 
-`--repo <path>` picks the repository (default: current directory); `--json` prints machine-readable output. `ralph help <command>` explains each command in detail.
-
-In the app, opened with `ralph app` or `ralph-app [repo]`:
-
-1. Type what to build at the top and press **Start run**. The two boxes run it without stopping for questions or approvals, or pause it after each slice.
-2. Pick a run in the sidebar. The chips show which phase it is in, and **Activity** is its live log.
-3. When Ralph needs you, a card appears. Answer its questions, or read what it wrote and press **Approve** or **Request changes**.
-4. Use the field under the chips to send a note to a run that is working (**Send note**) or to ask for a change to one that has finished (**Follow up**).
-5. Read the results in the panel on the right: slices, flow results, differences, the demo, screenshots and pull requests. Links open in your browser or the file's own app.
-
-The **Repository** tab shows the pipeline, environment, flows, detected profile and prompt fragments. The app and the CLI work on the same runs, so you can start in one and reply in the other.
-
-Agents run through Claude Code by default. `RALPH_RUNNER` or `runner` in the config picks another: one you define under `[runners]`, or `mock`.
+**Settings** shows how Ralph starts your app, the flows it replays, the checks a change has to pass and the steps every change goes through. **Agents** lists the instructions each agent is given; pick one, edit it and save to change how Ralph works in this repository, or put the built-in instructions back.
 
 ## How a run works
 
@@ -83,11 +54,13 @@ Each run is a detached process with its own git worktree and branch (`ralph/<id>
 | `demo` | New, changed and `demo = true` flows are recorded: screenshots, a video (with `ffmpeg`), a transcript. |
 | `publish` | You approve the titles and descriptions; Ralph pushes each slice branch and opens one stacked draft pull request per slice. |
 
-Every slice is its own branch stacked on the one before. `--auto` approves everything except publishing; it fails the run if a possible regression remains.
+Every slice is its own branch stacked on the one before. With **Don't stop for questions or approvals** ticked, Ralph approves everything except publishing, and fails the change if a possible regression remains.
 
 ## Customizing
 
-Everything is optional. Without config Ralph detects commands for Rust, Go, Ruby, Node and Python, reads `CLAUDE.md` and `AGENTS.md`, and runs the pipeline above. `ralph pipeline show` and `ralph profile show` print what a repository will get.
+Agents run through Claude Code by default. `RALPH_RUNNER` or `runner` in the config picks another: one you define under `[runners]`, or `mock`.
+
+Everything here is optional, and Set up and the Agents screen write the common parts for you. Without config Ralph detects commands for Rust, Go, Ruby, Node and Python, reads `CLAUDE.md` and `AGENTS.md`, and runs the steps above. Settings shows what a repository will get.
 
 `.ralph/config.toml`, checked in:
 
@@ -103,7 +76,7 @@ test = "cargo nextest run"
 [context]
 files = ["docs/conventions.md"]       # extra files every agent reads
 
-[env]                                 # how to start the app for flows and demos
+[env]                                 # how to start the app; Set up writes this
 up = "bin/dev --port $RALPH_PORT"
 ready = "curl -sf $RALPH_URL/health"
 seed = "bin/seed"
@@ -147,7 +120,7 @@ run = "bin/todos list"      # a shell command; needs no browser
 snapshot = "listed"
 ```
 
-Prompt fragments are Jinja templates. Save `.ralph/fragments/<name>.md` (repository) or `~/.config/ralph/fragments/<name>.md` (yourself) to replace a built-in of that name or add a new one. `ralph fragment show <name>` prints any of them.
+Agent instructions are Jinja templates. Saving one on the Agents screen writes `.ralph/fragments/<name>.md`; commit it to share it. A file of the same name in `~/.config/ralph/fragments/` applies to every repository you open.
 
 ## Development
 

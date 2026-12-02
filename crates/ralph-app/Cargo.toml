@@ -10,6 +10,7 @@ ralph-core.workspace = true
 anyhow.workspace = true
 iced.workspace = true
 open.workspace = true
+rfd.workspace = true
 
 [dev-dependencies]
 ralph-core = { workspace = true, features = ["testkit"] }
