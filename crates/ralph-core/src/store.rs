@@ -1,0 +1,147 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::error::{Error, Result};
+use crate::event::{Control, Event, Record};
+use crate::id::RunId;
+use crate::state::{RunState, RunSummary};
+
+const EVENTS_FILE: &str = "events.ndjson";
+const CONTROL_FILE: &str = "control.ndjson";
+const ID_ATTEMPTS: u32 = 16;
+
+#[derive(Debug, Clone)]
+pub struct RunStore {
+    root: PathBuf,
+}
+
+impl RunStore {
+    pub fn for_repo(repo: &Path) -> Self {
+        Self {
+            root: repo.join(".ralph").join("runs"),
+        }
+    }
+
+    pub fn create_run(&self, prompt: &str) -> Result<RunId> {
+        fs::create_dir_all(&self.root).map_err(Error::io(&self.root))?;
+        let mut attempt = 0;
+        let id = loop {
+            let id = RunId::generate(attempt);
+            match fs::create_dir(self.run_dir(&id)) {
+                Ok(()) => break id,
+                Err(err) if err.kind() == ErrorKind::AlreadyExists && attempt < ID_ATTEMPTS => attempt += 1,
+                Err(err) => return Err(Error::io(self.run_dir(&id))(err)),
+            }
+        };
+        self.append(&id, Event::RunCreated { prompt: prompt.to_owned() })?;
+        Ok(id)
+    }
+
+    pub fn append(&self, id: &RunId, event: Event) -> Result<()> {
+        let record = Record {
+            seq: 0,
+            at_ms: now_ms(),
+            event,
+        };
+        append_line(&self.run_dir(id).join(EVENTS_FILE), &record)
+    }
+
+    pub fn events(&self, id: &RunId, from_seq: u64) -> Result<Vec<Record>> {
+        let path = self.existing_run_dir(id)?.join(EVENTS_FILE);
+        let mut records: Vec<Record> = read_lines(&path)?;
+        for (seq, record) in records.iter_mut().enumerate() {
+            record.seq = seq as u64;
+        }
+        Ok(records.split_off((from_seq as usize).min(records.len())))
+    }
+
+    pub fn state(&self, id: &RunId) -> Result<RunState> {
+        let records = self.events(id, 0)?;
+        RunState::fold(&records).ok_or_else(|| Error::RunNotFound { run: id.clone() })
+    }
+
+    pub fn list(&self) -> Result<Vec<RunSummary>> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(Error::io(&self.root)(err)),
+        };
+        let mut runs = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(Error::io(&self.root))?;
+            let Ok(id) = entry.file_name().to_string_lossy().parse::<RunId>() else {
+                continue;
+            };
+            if let Ok(state) = self.state(&id) {
+                runs.push(RunSummary { id, state });
+            }
+        }
+        runs.sort_by(|a, b| b.state.created_at_ms.cmp(&a.state.created_at_ms).then_with(|| b.id.cmp(&a.id)));
+        Ok(runs)
+    }
+
+    pub fn send_control(&self, id: &RunId, control: Control) -> Result<()> {
+        append_line(&self.existing_run_dir(id)?.join(CONTROL_FILE), &control)
+    }
+
+    pub fn controls(&self, id: &RunId) -> Result<Vec<Control>> {
+        read_lines(&self.run_dir(id).join(CONTROL_FILE))
+    }
+
+    fn run_dir(&self, id: &RunId) -> PathBuf {
+        self.root.join(id.as_str())
+    }
+
+    fn existing_run_dir(&self, id: &RunId) -> Result<PathBuf> {
+        let dir = self.run_dir(id);
+        if dir.join(EVENTS_FILE).is_file() {
+            Ok(dir)
+        } else {
+            Err(Error::RunNotFound { run: id.clone() })
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+fn append_line<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut line = serde_json::to_string(value).map_err(|source| Error::Corrupt {
+        path: path.to_owned(),
+        line: 0,
+        source,
+    })?;
+    line.push('\n');
+    let mut file = OpenOptions::new().create(true).append(true).open(path).map_err(Error::io(path))?;
+    file.write_all(line.as_bytes()).map_err(Error::io(path))
+}
+
+fn read_lines<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(Error::io(path)(err)),
+    };
+    let mut values = Vec::new();
+    for (index, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(Error::io(path))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        values.push(serde_json::from_str(&line).map_err(|source| Error::Corrupt {
+            path: path.to_owned(),
+            line: index + 1,
+            source,
+        })?);
+    }
+    Ok(values)
+}

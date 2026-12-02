@@ -1,0 +1,139 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::command::{Command, Outcome};
+use crate::error::{Error, Result};
+use crate::event::{Control, Event, Record};
+use crate::id::RunId;
+use crate::runner::Runner;
+use crate::state::{RunState, RunSummary};
+use crate::store::RunStore;
+use crate::worker;
+
+const POLL: Duration = Duration::from_millis(20);
+
+pub trait Spawner: Send + Sync {
+    fn spawn(&self, repo: &Path, run: &RunId) -> std::result::Result<(), String>;
+}
+
+pub struct ProcessSpawner;
+
+impl Spawner for ProcessSpawner {
+    fn spawn(&self, repo: &Path, run: &RunId) -> std::result::Result<(), String> {
+        let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+        let mut command = std::process::Command::new(exe);
+        command.arg(worker::WORKER_ARG).arg(repo).arg(run.as_str());
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        command.spawn().map(drop).map_err(|err| err.to_string())
+    }
+}
+
+pub struct ThreadSpawner {
+    runner: Arc<dyn Runner>,
+}
+
+impl ThreadSpawner {
+    pub fn new(runner: Arc<dyn Runner>) -> Self {
+        Self { runner }
+    }
+}
+
+impl Spawner for ThreadSpawner {
+    fn spawn(&self, repo: &Path, run: &RunId) -> std::result::Result<(), String> {
+        let (store, run, runner) = (RunStore::for_repo(repo), run.clone(), Arc::clone(&self.runner));
+        std::thread::spawn(move || {
+            let _ = worker::run(&store, &run, runner.as_ref());
+        });
+        Ok(())
+    }
+}
+
+pub struct Engine {
+    repo: PathBuf,
+    store: RunStore,
+    spawner: Box<dyn Spawner>,
+}
+
+impl Engine {
+    pub fn open(repo: impl Into<PathBuf>) -> Self {
+        Self::with_spawner(repo, Box::new(ProcessSpawner))
+    }
+
+    pub fn with_spawner(repo: impl Into<PathBuf>, spawner: Box<dyn Spawner>) -> Self {
+        let repo = repo.into();
+        Self {
+            store: RunStore::for_repo(&repo),
+            repo,
+            spawner,
+        }
+    }
+
+    pub fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    pub fn dispatch(&self, command: Command) -> Result<Outcome> {
+        match command {
+            Command::StartRun { prompt } => self.start_run(prompt.trim()),
+            Command::CancelRun { run } => self.cancel_run(run),
+        }
+    }
+
+    pub fn runs(&self) -> Result<Vec<RunSummary>> {
+        self.store.list()
+    }
+
+    pub fn run(&self, run: &RunId) -> Result<RunSummary> {
+        Ok(RunSummary {
+            id: run.clone(),
+            state: self.store.state(run)?,
+        })
+    }
+
+    pub fn events(&self, run: &RunId, from_seq: u64) -> Result<Vec<Record>> {
+        self.store.events(run, from_seq)
+    }
+
+    pub fn wait_until_finished(&self, run: &RunId, timeout: Duration) -> Result<RunState> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let state = self.store.state(run)?;
+            if state.status.is_terminal() {
+                return Ok(state);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout { run: run.clone() });
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn start_run(&self, prompt: &str) -> Result<Outcome> {
+        if prompt.is_empty() {
+            return Err(Error::EmptyPrompt);
+        }
+        let run = self.store.create_run(prompt)?;
+        if let Err(reason) = self.spawner.spawn(&self.repo, &run) {
+            self.store.append(
+                &run,
+                Event::RunFailed {
+                    error: format!("could not start worker: {reason}"),
+                },
+            )?;
+            return Err(Error::Spawn { run, reason });
+        }
+        Ok(Outcome::RunStarted { run })
+    }
+
+    fn cancel_run(&self, run: RunId) -> Result<Outcome> {
+        if self.store.state(&run)?.status.is_terminal() {
+            return Err(Error::RunFinished { run });
+        }
+        self.store.send_control(&run, Control::Cancel)?;
+        Ok(Outcome::CancelRequested { run })
+    }
+}
