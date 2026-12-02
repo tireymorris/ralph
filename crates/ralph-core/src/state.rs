@@ -78,9 +78,15 @@ pub struct Demo {
     pub screenshots: Vec<PathBuf>,
     pub transcript: Option<PathBuf>,
     pub video: Option<PathBuf>,
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 impl Demo {
+    pub fn shareable(&self) -> Option<&PathBuf> {
+        self.video.as_ref().or(self.screenshots.last())
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
         self.video.iter().chain(&self.transcript).chain(&self.screenshots)
     }
@@ -211,6 +217,10 @@ impl RunState {
                     dir: dir.clone(),
                     failure: failure.clone(),
                 });
+            }
+            Event::DemoUploaded { flow, url } => {
+                let uploaded = self.demos.iter_mut().filter(|demo| demo.flow == *flow);
+                uploaded.for_each(|demo| demo.url = Some(url.clone()));
             }
             Event::DemoRecorded { demo, .. } => {
                 self.demos.retain(|known| known.flow != demo.flow);

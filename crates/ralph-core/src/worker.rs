@@ -716,6 +716,7 @@ impl Worker<'_> {
             )));
         };
 
+        let demos = self.store.state(self.id)?.demos;
         let total = stack.len();
         let whole = [Target {
             turn: None,
@@ -766,11 +767,12 @@ impl Worker<'_> {
             if !publish.approve {
                 break drafts;
             }
-            let listed: Vec<String> = targets
+            let mut listed: Vec<String> = targets
                 .iter()
                 .zip(&drafts)
                 .map(|(target, (title, body))| format!("{} into {}\n\n{title}\n\n{body}", target.branch, target.into))
                 .collect();
+            listed.extend(demo_plan(&demos, publish.demo_upload.as_deref()));
             self.note(&format!(
                 "approving will push {} to {remote} and run {program}",
                 plural(targets.len(), "branch", "branches")
@@ -800,9 +802,11 @@ impl Worker<'_> {
         };
 
         let mut log = String::new();
-        for (target, (title, body)) in targets.iter().zip(&drafts) {
+        let shown = self.demo_section(&demos, publish.demo_upload.as_deref(), brief.workdir)?;
+        for (position, (target, (title, body))) in targets.iter().zip(&drafts).enumerate() {
             let body_file = self.artifact_file(&format!("{}-body", target.artifact));
-            std::fs::write(&body_file, format!("{body}\n"))?;
+            let demo = shown.as_deref().filter(|_| position + 1 == targets.len()).unwrap_or_default();
+            std::fs::write(&body_file, format!("{body}\n{demo}"))?;
             git::push(brief.workdir, remote, target.branch)?;
             self.note(&format!("pushed {} to {remote}", target.branch))?;
             let fill = |arg: &String| {
@@ -833,6 +837,51 @@ impl Worker<'_> {
             }
         }
         Ok(())
+    }
+
+    fn demo_section(&self, demos: &[Demo], upload: Option<&[String]>, workdir: &Path) -> std::result::Result<Option<String>, Stop> {
+        let mut sections = Vec::new();
+        for demo in demos {
+            let mut parts = Vec::new();
+            if let (Some(file), Some((program, args))) = (demo.shareable(), upload.and_then(<[String]>::split_first)) {
+                let place = file.to_string_lossy();
+                let ran = Command::new(program)
+                    .args(args.iter().map(|arg| arg.replace("{file}", &place)))
+                    .current_dir(workdir)
+                    .stdin(Stdio::null())
+                    .output();
+                let printed = ran
+                    .as_ref()
+                    .map(|ran| String::from_utf8_lossy(&ran.stdout).into_owned())
+                    .unwrap_or_default();
+                let url = printed.lines().rev().map(str::trim).find(|line| line.contains("://"));
+                match (ran.is_ok_and(|ran| ran.status.success()), url) {
+                    (true, Some(url)) => {
+                        self.emit(Event::DemoUploaded {
+                            flow: demo.flow.clone(),
+                            url: url.to_owned(),
+                        })?;
+                        let picture = file.extension().is_some_and(|extension| extension == "png");
+                        parts.push(if picture {
+                            format!("![{}]({url})", demo.flow)
+                        } else {
+                            url.to_owned()
+                        });
+                    }
+                    _ => self.note(&format!(
+                        "the demo of {} was not uploaded: {program} failed or printed no link",
+                        demo.flow
+                    ))?,
+                }
+            }
+            if let Some(transcript) = demo.transcript.as_ref().and_then(|path| std::fs::read_to_string(path).ok()) {
+                parts.push(format!("```text\n{}\n```", process::tail(&transcript, OUTPUT_TAIL_LINES)));
+            }
+            if !parts.is_empty() {
+                sections.push(format!("### {}\n\n{}", demo.flow, parts.join("\n\n")));
+            }
+        }
+        Ok((!sections.is_empty()).then(|| format!("\n## Demo\n\n{}\n", sections.join("\n\n"))))
     }
 
     fn gate_phase(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<(), Stop> {
@@ -1150,6 +1199,7 @@ impl Worker<'_> {
                     screenshots: recording.screenshots,
                     transcript: recording.transcript,
                     video,
+                    url: None,
                 },
                 failure: recording.replay.failure,
             })?;
@@ -1239,6 +1289,26 @@ impl Worker<'_> {
         }
         self.cancel_seen.get()
     }
+}
+
+fn demo_plan(demos: &[Demo], upload: Option<&[String]>) -> Option<String> {
+    let lines: Vec<String> = demos
+        .iter()
+        .filter_map(|demo| {
+            let program = upload.and_then(<[String]>::first);
+            let uploading = demo.shareable().zip(program).map(|(file, program)| {
+                let name = file.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+                format!("{name} will be uploaded with {program} and linked")
+            });
+            let printing = demo
+                .transcript
+                .as_ref()
+                .map(|_| "what its commands printed will be added".to_owned());
+            let parts: Vec<String> = uploading.into_iter().chain(printing).collect();
+            (!parts.is_empty()).then(|| format!("Demo: {}: {}", demo.flow, parts.join("; ")))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| format!("In the last pull request's description:\n{}", lines.join("\n")))
 }
 
 fn is_image(extension: &str) -> bool {

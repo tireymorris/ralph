@@ -86,6 +86,10 @@ pub enum Event {
         demo: Demo,
         failure: Option<StepFailure>,
     },
+    DemoUploaded {
+        flow: String,
+        url: String,
+    },
     DifferencesFound {
         phase: String,
         differences: Vec<Sorted>,
@@ -220,6 +224,7 @@ impl Event {
                     .unwrap_or_default();
                 format!("{stopped}{}", demo.describe())
             }
+            Event::DemoUploaded { flow, url } => format!("demo of {flow} uploaded: {url}"),
             Event::DifferencesFound { differences, .. } if differences.is_empty() => {
                 "no differences between before and after the change".to_owned()
             }

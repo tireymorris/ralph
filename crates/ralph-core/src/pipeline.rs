@@ -62,6 +62,7 @@ pub struct RawPhase {
     pub when_changed: Option<bool>,
     pub rounds: Option<u32>,
     pub triage: Option<String>,
+    pub demo_upload: Option<Vec<String>>,
     pub remote: Option<String>,
     pub command: Option<Vec<String>>,
     pub per_slice: Option<bool>,
@@ -125,6 +126,8 @@ pub struct Publish {
     pub approve: bool,
     pub remote: String,
     pub command: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demo_upload: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -335,6 +338,15 @@ impl Pipeline {
                     if phase.command.as_ref().is_some_and(Vec::is_empty) {
                         return Err(invalid(format!("phase {name:?}: `command` is empty")));
                     }
+                    if phase
+                        .demo_upload
+                        .as_ref()
+                        .is_some_and(|upload| !upload.iter().any(|arg| arg.contains("{file}")))
+                    {
+                        return Err(invalid(format!(
+                            "phase {name:?}: `demo_upload` must include {{file}}, where the path of the file to upload goes"
+                        )));
+                    }
                     if !artifacts.insert(PULL_REQUEST.to_owned()) {
                         return Err(invalid(format!("phase {name:?}: only one phase can publish")));
                     }
@@ -343,6 +355,7 @@ impl Pipeline {
                         approve: phase.approve.unwrap_or(true),
                         remote: phase.remote.clone().unwrap_or_else(|| DEFAULT_REMOTE.to_owned()),
                         command: phase.command.clone().unwrap_or_else(default_publish_command),
+                        demo_upload: phase.demo_upload.clone(),
                     })
                 }
                 other => {
@@ -487,6 +500,7 @@ impl Pipeline {
                         approve: true,
                         remote: DEFAULT_REMOTE.into(),
                         command: default_publish_command(),
+                        demo_upload: None,
                     }),
                 ),
             ],
