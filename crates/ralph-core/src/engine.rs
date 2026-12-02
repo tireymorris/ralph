@@ -6,27 +6,33 @@ use std::time::{Duration, Instant};
 use crate::command::{Command, Outcome};
 use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
+use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
+use crate::pipeline::Pipeline;
 use crate::profile::Profile;
 use crate::runner::Runner;
 use crate::state::{RunState, RunSummary};
 use crate::store::RunStore;
 use crate::worker;
+use crate::workspace::{CONFIG_DIR_ENV, Workspace};
 
 const POLL: Duration = Duration::from_millis(20);
 
 pub trait Spawner: Send + Sync {
-    fn spawn(&self, repo: &Path, run: &RunId) -> std::result::Result<(), String>;
+    fn spawn(&self, workspace: &Workspace, run: &RunId) -> std::result::Result<(), String>;
 }
 
 pub struct ProcessSpawner;
 
 impl Spawner for ProcessSpawner {
-    fn spawn(&self, repo: &Path, run: &RunId) -> std::result::Result<(), String> {
+    fn spawn(&self, workspace: &Workspace, run: &RunId) -> std::result::Result<(), String> {
         let exe = std::env::current_exe().map_err(|err| err.to_string())?;
         let mut command = std::process::Command::new(exe);
-        command.arg(worker::WORKER_ARG).arg(repo).arg(run.as_str());
+        command.arg(worker::WORKER_ARG).arg(&workspace.repo).arg(run.as_str());
+        if let Some(user_dir) = &workspace.user_dir {
+            command.env(CONFIG_DIR_ENV, user_dir);
+        }
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -45,37 +51,45 @@ impl ThreadSpawner {
 }
 
 impl Spawner for ThreadSpawner {
-    fn spawn(&self, repo: &Path, run: &RunId) -> std::result::Result<(), String> {
-        let (repo, run, runner) = (repo.to_owned(), run.clone(), Arc::clone(&self.runner));
+    fn spawn(&self, workspace: &Workspace, run: &RunId) -> std::result::Result<(), String> {
+        let (workspace, run, runner) = (workspace.clone(), run.clone(), Arc::clone(&self.runner));
         std::thread::spawn(move || {
-            let _ = worker::run(&repo, &run, runner.as_ref());
+            let _ = worker::run(&workspace, &run, runner.as_ref());
         });
         Ok(())
     }
 }
 
 pub struct Engine {
-    repo: PathBuf,
+    workspace: Workspace,
     store: RunStore,
     spawner: Box<dyn Spawner>,
 }
 
 impl Engine {
     pub fn open(repo: impl Into<PathBuf>) -> Self {
-        Self::with_spawner(repo, Box::new(ProcessSpawner))
+        Self::new(Workspace::from_env(repo), Box::new(ProcessSpawner))
     }
 
     pub fn with_spawner(repo: impl Into<PathBuf>, spawner: Box<dyn Spawner>) -> Self {
-        let repo = repo.into();
+        Self::new(Workspace::new(repo), spawner)
+    }
+
+    fn new(workspace: Workspace, spawner: Box<dyn Spawner>) -> Self {
         Self {
-            store: RunStore::for_repo(&repo),
-            repo,
+            store: RunStore::for_repo(&workspace.repo),
+            workspace,
             spawner,
         }
     }
 
+    pub fn user_dir(mut self, user_dir: impl Into<PathBuf>) -> Self {
+        self.workspace.user_dir = Some(user_dir.into());
+        self
+    }
+
     pub fn repo(&self) -> &Path {
-        &self.repo
+        &self.workspace.repo
     }
 
     pub fn dispatch(&self, command: Command) -> Result<Outcome> {
@@ -86,7 +100,15 @@ impl Engine {
     }
 
     pub fn profile(&self) -> Result<Profile> {
-        Profile::load(&self.repo)
+        Ok(self.workspace.setup()?.profile)
+    }
+
+    pub fn fragments(&self) -> Result<Fragments> {
+        Ok(self.workspace.setup()?.fragments)
+    }
+
+    pub fn pipeline(&self) -> Result<Pipeline> {
+        Ok(self.workspace.setup()?.pipeline)
     }
 
     pub fn runs(&self) -> Result<Vec<RunSummary>> {
@@ -122,9 +144,10 @@ impl Engine {
         if prompt.is_empty() {
             return Err(Error::EmptyPrompt);
         }
-        git::ensure_ready(&self.repo)?;
+        git::ensure_ready(&self.workspace.repo)?;
+        self.workspace.setup()?;
         let run = self.store.create_run(prompt)?;
-        if let Err(reason) = self.spawner.spawn(&self.repo, &run) {
+        if let Err(reason) = self.spawner.spawn(&self.workspace, &run) {
             self.store.append(
                 &run,
                 Event::RunFailed {

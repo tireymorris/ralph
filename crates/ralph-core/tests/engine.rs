@@ -38,10 +38,13 @@ fn a_started_run_streams_runner_output_and_completes() {
 
     assert_eq!(state.status, Status::Completed);
     assert_eq!(state.prompt, "add a thing");
-    let events: Vec<Event> = events(&engine, &run)
-        .into_iter()
-        .filter(|e| !matches!(e, Event::WorktreeCreated { .. }))
-        .collect();
+    let lifecycle = |e: &Event| {
+        matches!(
+            e,
+            Event::RunCreated { .. } | Event::RunStarted | Event::Output { .. } | Event::RunCompleted
+        )
+    };
+    let events: Vec<Event> = events(&engine, &run).into_iter().filter(lifecycle).collect();
     assert_eq!(
         events,
         vec![
@@ -144,10 +147,15 @@ fn event_records_have_a_stable_json_shape_for_agents() {
     let run = start(&engine, "p");
     engine.wait_until_finished(&run, WAIT).unwrap();
 
-    let record = &engine.events(&run, 3).unwrap()[0];
+    let records = engine.events(&run, 0).unwrap();
+    let (index, record) = records
+        .iter()
+        .enumerate()
+        .find(|(_, r)| matches!(r.event, Event::Output { .. }))
+        .unwrap();
     let json = serde_json::to_value(record).unwrap();
 
-    assert_eq!(json["seq"], 3);
+    assert_eq!(json["seq"], index as u64);
     assert_eq!(json["type"], "output");
     assert_eq!(json["text"], "hi");
     assert!(json["at_ms"].is_u64());

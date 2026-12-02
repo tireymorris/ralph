@@ -42,6 +42,7 @@ pub struct RunState {
     pub error: Option<String>,
     pub worktree: Option<PathBuf>,
     pub branch: Option<String>,
+    pub phase: Option<String>,
     pub event_count: u64,
 }
 
@@ -59,6 +60,7 @@ impl RunState {
                         error: None,
                         worktree: None,
                         branch: None,
+                        phase: None,
                         event_count: 1,
                     });
                 }
@@ -73,7 +75,12 @@ impl RunState {
         self.updated_at_ms = record.at_ms;
         self.event_count += 1;
         match &record.event {
-            Event::RunCreated { .. } | Event::Output { .. } => {}
+            Event::RunCreated { .. }
+            | Event::Output { .. }
+            | Event::PhaseCompleted { .. }
+            | Event::CheckStarted { .. }
+            | Event::CheckFinished { .. } => {}
+            Event::PhaseStarted { phase, .. } => self.phase = Some(phase.clone()),
             Event::RunStarted => self.status = Status::Running,
             Event::WorktreeCreated { path, branch } => {
                 self.worktree = Some(path.clone());

@@ -40,6 +40,10 @@ pub struct Profile {
 
 impl Profile {
     pub fn load(repo: &Path) -> Result<Self> {
+        Self::from_config(repo, &RepoConfig::load(repo)?)
+    }
+
+    pub fn from_config(repo: &Path, config: &RepoConfig) -> Result<Self> {
         let mut profile = Self::default();
         for detect in [detect_rust, detect_go, detect_ruby, detect_node, detect_python] {
             if let Some((stack, commands)) = detect(repo) {
@@ -58,25 +62,23 @@ impl Profile {
             .map(|file| (*file).to_owned())
             .collect();
 
-        let config = RepoConfig::load(repo)?;
-        for (name, run) in config.commands {
-            profile.commands.insert(
-                name,
-                CommandSpec {
-                    run,
-                    source: Source::Config,
-                },
-            );
+        for (name, run) in &config.commands {
+            let spec = CommandSpec {
+                run: run.clone(),
+                source: Source::Config,
+            };
+            profile.commands.insert(name.clone(), spec);
         }
-        for file in config.context.files {
-            if !repo.join(&file).is_file() {
+        for file in &config.context.files {
+            if !repo.join(file).is_file() {
+                let message = format!("context file {file:?} does not exist");
                 return Err(Error::Config {
                     path: config::config_path(repo),
-                    message: format!("context file {file:?} does not exist"),
+                    message,
                 });
             }
-            if !profile.context_files.contains(&file) {
-                profile.context_files.push(file);
+            if !profile.context_files.contains(file) {
+                profile.context_files.push(file.clone());
             }
         }
         Ok(profile)

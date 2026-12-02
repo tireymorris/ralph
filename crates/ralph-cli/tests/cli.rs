@@ -45,17 +45,10 @@ fn an_agent_can_start_a_run_and_watch_it_complete() {
         .iter()
         .map(|e| e["type"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(
-        types,
-        [
-            "run_created",
-            "run_started",
-            "worktree_created",
-            "output",
-            "output",
-            "run_completed"
-        ]
-    );
+    assert_eq!(types.first().map(String::as_str), Some("run_created"));
+    assert_eq!(types.iter().filter(|t| *t == "output").count(), 2);
+    assert!(types.contains(&"phase_started".to_owned()));
+    assert_eq!(types.last().map(String::as_str), Some("run_completed"));
 
     let shown = json(&ralph(repo.path(), &[], &["--json", "run", "show", &run]));
     assert_eq!(shown["status"], "completed");

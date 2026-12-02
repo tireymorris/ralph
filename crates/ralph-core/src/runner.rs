@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -25,6 +26,7 @@ pub struct MockRunner {
     delay: Duration,
     failure: Option<String>,
     touch: Option<String>,
+    prompts: Arc<Mutex<Vec<String>>>,
 }
 
 impl MockRunner {
@@ -45,6 +47,10 @@ impl MockRunner {
         self
     }
 
+    pub fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().map(|prompts| prompts.clone()).unwrap_or_default()
+    }
+
     pub fn failing(mut self, error: impl Into<String>) -> Self {
         self.failure = Some(error.into());
         self
@@ -52,7 +58,10 @@ impl MockRunner {
 }
 
 impl Runner for MockRunner {
-    fn run(&self, _prompt: &str, ctx: &mut RunContext<'_>) -> Result<(), RunnerError> {
+    fn run(&self, prompt: &str, ctx: &mut RunContext<'_>) -> Result<(), RunnerError> {
+        if let Ok(mut prompts) = self.prompts.lock() {
+            prompts.push(prompt.to_owned());
+        }
         if let Some(file) = &self.touch {
             std::fs::write(ctx.workdir.join(file), "touched\n").map_err(|err| RunnerError::Failed(err.to_string()))?;
         }

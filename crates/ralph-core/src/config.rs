@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
+use crate::pipeline::RawPhase;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +15,8 @@ pub struct RepoConfig {
     pub commands: BTreeMap<String, String>,
     #[serde(default)]
     pub context: ContextConfig,
+    #[serde(default)]
+    pub pipeline: Vec<RawPhase>,
 }
 
 #[derive(Debug, Default, Deserialize)]

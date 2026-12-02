@@ -93,6 +93,10 @@ impl RunStore {
         read_lines(&self.run_dir(id).join(CONTROL_FILE))
     }
 
+    pub fn artifact_path(&self, id: &RunId, name: &str) -> PathBuf {
+        self.run_dir(id).join(name)
+    }
+
     fn run_dir(&self, id: &RunId) -> PathBuf {
         self.root.join(id.as_str())
     }
