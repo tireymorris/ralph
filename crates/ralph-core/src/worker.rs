@@ -909,7 +909,10 @@ impl Worker<'_> {
                 }
                 let replayed = self.replay_flows(brief, &flows, checks, BASE, base_dir)?;
                 for failed in replayed.iter().filter(|replayed| replayed.replay.failure.is_some()) {
-                    self.note(&format!("flow {} does not complete before the change", failed.replay.flow))?;
+                    self.note(&format!(
+                        "flow {} does not complete before the change; its later steps were still tried",
+                        failed.replay.flow
+                    ))?;
                 }
                 before = Some((flows, replayed));
             }
@@ -1068,7 +1071,11 @@ impl Worker<'_> {
             if self.cancelled() {
                 return Err(Stop::Cancelled);
             }
-            let mut replay = flow::replay(flow, &target, &chrome::Installed);
+            let mut replay = if name == CHANGE {
+                flow::replay(flow, &target, &chrome::Installed)
+            } else {
+                flow::replay_past_failures(flow, &target, &chrome::Installed)
+            };
             let saved = self.store.artifact_path(self.id, "flows").join(name).join(&flow.name);
             std::fs::create_dir_all(&saved)?;
             for snapshot in &mut replay.snapshots {

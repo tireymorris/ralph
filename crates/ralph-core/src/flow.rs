@@ -223,9 +223,17 @@ impl Step {
 }
 
 pub fn replay(flow: &Flow, target: &Target<'_>, browser: &dyn Browser) -> Replay {
+    replay_steps(flow, target, browser, true)
+}
+
+pub fn replay_past_failures(flow: &Flow, target: &Target<'_>, browser: &dyn Browser) -> Replay {
+    replay_steps(flow, target, browser, false)
+}
+
+fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at_failure: bool) -> Replay {
     let mut page: Option<Box<dyn Page>> = None;
     let mut snapshots = Vec::new();
-    let failure = flow.steps.iter().enumerate().find_map(|(index, step)| {
+    let mut failures = flow.steps.iter().enumerate().filter_map(|(index, step)| {
         let outcome = match step {
             Step::Run { command, snapshot } => run(command, target).map(|output| snapshot.clone().map(|name| (name, output))),
             _ => on_page(step, target, browser, &mut page),
@@ -242,6 +250,11 @@ pub fn replay(flow: &Flow, target: &Target<'_>, browser: &dyn Browser) -> Replay
             }),
         }
     });
+    let failure = if stop_at_failure {
+        failures.next()
+    } else {
+        failures.collect::<Vec<_>>().into_iter().next()
+    };
     Replay {
         flow: flow.name.clone(),
         snapshots,

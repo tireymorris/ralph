@@ -170,6 +170,21 @@ fn a_failing_step_stops_the_flow_and_says_which_step_failed() {
 }
 
 #[test]
+fn a_tolerant_replay_keeps_going_after_a_failed_step_and_reports_the_first_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let browser = FakeBrowser {
+        missing: Some("Add"),
+        ..FakeBrowser::default()
+    };
+
+    let replay = flow::replay_past_failures(&flow(TODOS), &target(dir.path()), &browser);
+
+    assert_eq!(replay.failure.unwrap().step, 3);
+    assert_eq!(replay.snapshots.len(), 1);
+    assert_eq!(browser.calls.borrow().len(), 4);
+}
+
+#[test]
 fn run_steps_snapshot_a_commands_output_without_opening_a_browser() {
     let dir = tempfile::tempdir().unwrap();
     let browser = FakeBrowser::default();
