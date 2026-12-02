@@ -53,6 +53,22 @@ pub struct Difference {
     pub diff: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Intended,
+    Regression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sorted {
+    #[serde(flatten)]
+    pub difference: Difference,
+    pub verdict: Option<Verdict>,
+    pub reason: String,
+    pub accepted: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Accepted {
     ids: BTreeSet<String>,
@@ -100,6 +116,96 @@ impl Difference {
     }
 }
 
+impl Sorted {
+    pub fn unsorted(difference: Difference, accepted: bool) -> Self {
+        Self {
+            difference,
+            verdict: None,
+            reason: String::new(),
+            accepted,
+        }
+    }
+
+    pub fn status(&self) -> &'static str {
+        match (self.accepted, self.verdict) {
+            (true, _) => "accepted",
+            (false, Some(Verdict::Intended)) => "intended",
+            (false, Some(Verdict::Regression)) => "possible regression",
+            (false, None) => "not sorted",
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        let reason = if self.reason.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", self.reason)
+        };
+        format!(
+            "{} ({}), {}{reason}",
+            self.difference.name(),
+            self.difference.kind.label(),
+            self.status()
+        )
+    }
+}
+
+pub fn listing(differences: &[Difference]) -> String {
+    let sections = differences.iter().map(|difference| {
+        format!(
+            "### `{}` ({})\n\n```diff\n{}```",
+            difference.name(),
+            difference.kind.label(),
+            difference.diff
+        )
+    });
+    sections.collect::<Vec<_>>().join("\n\n")
+}
+
+pub fn report(sorted: &[Sorted]) -> String {
+    let sections = sorted
+        .iter()
+        .map(|sorted| format!("## {}\n\n```diff\n{}```", sorted.describe(), sorted.difference.diff));
+    sections.collect::<Vec<_>>().join("\n\n")
+}
+
+pub fn sort(report: &str, differences: &[Difference]) -> std::result::Result<Vec<Sorted>, Vec<String>> {
+    let sorted: Vec<Option<Sorted>> = differences.iter().map(|difference| verdict(report, difference)).collect();
+    let missing: Vec<String> = differences
+        .iter()
+        .zip(&sorted)
+        .filter(|(_, sorted)| sorted.is_none())
+        .map(|(d, _)| d.name())
+        .collect();
+    if missing.is_empty() {
+        Ok(sorted.into_iter().flatten().collect())
+    } else {
+        Err(missing)
+    }
+}
+
+fn verdict(report: &str, difference: &Difference) -> Option<Sorted> {
+    let marker = format!("`{}`", difference.name());
+    let punctuation = |c: char| c.is_whitespace() || ":,*-\u{2014}.".contains(c);
+    report.lines().find_map(|line| {
+        let said = line.split_once(&marker)?.1.trim_start_matches(punctuation);
+        let lower = said.to_lowercase();
+        let (verdict, word) = [
+            (Verdict::Intended, "intended"),
+            (Verdict::Regression, "regression"),
+            (Verdict::Regression, "possible regression"),
+        ]
+        .into_iter()
+        .find(|(_, word)| lower.starts_with(word))?;
+        Some(Sorted {
+            difference: difference.clone(),
+            verdict: Some(verdict),
+            reason: said[word.len()..].trim_matches(punctuation).to_owned(),
+            accepted: false,
+        })
+    })
+}
+
 pub fn compare(flow: &str, base: &[Snapshot], change: &[Snapshot]) -> Vec<Difference> {
     let find = |side: &[Snapshot], name: &str| {
         side.iter()
@@ -130,7 +236,8 @@ pub fn compare(flow: &str, base: &[Snapshot], change: &[Snapshot]) -> Vec<Differ
 }
 
 fn unified(before: &str, after: &str) -> String {
-    let (before, after) = (format!("{before}\n"), format!("{after}\n"));
+    let lines = |text: &str| if text.is_empty() { String::new() } else { format!("{text}\n") };
+    let (before, after) = (lines(before), lines(after));
     let diff = TextDiff::from_lines(&before, &after);
     diff.unified_diff()
         .context_radius(CONTEXT_LINES)

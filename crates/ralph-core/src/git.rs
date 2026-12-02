@@ -84,6 +84,15 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
     git(repo, &["worktree", "add", "--quiet", "-b", branch, &path, "HEAD"]).map(drop)
 }
 
+pub fn add_detached_worktree(repo: &Path, path: &Path, commit: &str) -> Result<()> {
+    let path = path.to_string_lossy();
+    git(repo, &["worktree", "add", "--quiet", "--detach", &path, commit]).map(drop)
+}
+
+pub fn remove_worktree(repo: &Path, path: &Path) {
+    let _ = git(repo, &["worktree", "remove", "--force", &path.to_string_lossy()]);
+}
+
 fn exclude_state(repo: &Path) -> Result<()> {
     let common = PathBuf::from(git(repo, &["rev-parse", "--git-common-dir"])?);
     let info = if common.is_absolute() { common } else { repo.join(common) }.join("info");

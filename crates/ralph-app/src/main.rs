@@ -77,11 +77,14 @@ fn view(app: &App) -> Element<'_, Message> {
     });
     let slices = app.slice_lines();
     let flow_results = app.flow_result_lines();
+    let differences = app.difference_lines();
     let settings = column![
         text(if slices.is_empty() { "" } else { "Slices" }).size(14),
         lines(&slices),
         text(if flow_results.is_empty() { "" } else { "Flow results" }).size(14),
         lines(&flow_results),
+        text(if differences.is_empty() { "" } else { "Differences" }).size(14),
+        lines(&differences),
         text("Pipeline").size(14),
         lines(app.pipeline_lines()),
         text(if app.environment_lines().is_empty() { "" } else { "Environment" }).size(14),

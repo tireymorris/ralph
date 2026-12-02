@@ -27,6 +27,7 @@ fix = "fix-flow"
 attempts = 2
 "#;
 const GREETING: &str = "[[step]]\nrun = \"cat greeting.txt\"\nsnapshot = \"greeting\"\n";
+const FIXED: &str = "[[step]]\nrun = \"test -f fixed.txt || { echo 'not fixed yet'; exit 1; }\"\n";
 
 fn repo_with(config: &str, flows: &[(&str, &str)]) -> tempfile::TempDir {
     let repo = git_repo();
@@ -59,7 +60,9 @@ fn replays(events: &[Event]) -> Vec<(&str, &str, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            Event::FlowReplayed { flow, target, failure, .. } => Some((flow.as_str(), target.as_str(), failure.is_none())),
+            Event::FlowReplayed { flow, target, failure, .. } if target == "change" => {
+                Some((flow.as_str(), target.as_str(), failure.is_none()))
+            }
             _ => None,
         })
         .collect()
@@ -74,32 +77,32 @@ fn noted(events: &[Event], needle: &str) -> bool {
 #[test]
 fn the_repositorys_flows_are_replayed_against_the_change() {
     let repo = repo_with(PIPELINE, &[("greeting", GREETING)]);
+    fs::write(repo.path().join("greeting.txt"), "touched\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "add a greeting"]);
     let runner = MockRunner::with_lines(["x"]).touching("greeting.txt");
 
     let (state, events) = run_to_end(repo.path(), &runner);
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert_eq!(replays(&events), [("greeting", "change", true)]);
-    assert_eq!(state.flows.len(), 1);
+    assert_eq!(state.flows[0].target, "change");
     assert_eq!(state.flows[0].snapshots, ["greeting"]);
 }
 
 #[test]
 fn a_failing_flow_step_goes_back_to_the_agent_until_the_flow_passes() {
-    let repo = repo_with(PIPELINE, &[("greeting", GREETING)]);
-    let runner = MockRunner::with_lines(["x"]).touching_when("A user flow failed", "greeting.txt");
+    let repo = repo_with(PIPELINE, &[("fixed", FIXED)]);
+    let runner = MockRunner::with_lines(["x"]).touching_when("A user flow failed", "fixed.txt");
 
     let (state, events) = run_to_end(repo.path(), &runner);
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
-    assert_eq!(replays(&events), [("greeting", "change", false), ("greeting", "change", true)]);
-    let fix = runner
-        .prompts()
-        .into_iter()
-        .find(|prompt| prompt.contains("A user flow failed"))
-        .unwrap();
+    assert_eq!(replays(&events), [("fixed", "change", false), ("fixed", "change", true)]);
+    let prompts = runner.prompts();
+    let fix = prompts.iter().find(|prompt| prompt.contains("A user flow failed")).unwrap();
     assert!(
-        fix.contains("`greeting`") && fix.contains("run cat greeting.txt") && fix.contains("No such file"),
+        fix.contains("`fixed`") && fix.contains("run test -f fixed.txt") && fix.contains("not fixed yet"),
         "{fix}"
     );
 }
@@ -128,7 +131,7 @@ fn the_environment_is_started_for_the_flows_and_stopped_afterwards() {
         flag("up"),
         flag("down")
     );
-    let flow = "[[step]]\nrun = \"echo $RALPH_ENV at $RALPH_URL\"\nsnapshot = \"where\"\n";
+    let flow = "[[step]]\nrun = \"echo at $RALPH_URL\"\nsnapshot = \"where\"\n";
     let repo = repo_with(&config, &[("where", flow)]);
 
     let (state, events) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]));
@@ -137,7 +140,9 @@ fn the_environment_is_started_for_the_flows_and_stopped_afterwards() {
     assert!(flags.path().join("up").exists() && flags.path().join("down").exists());
     assert!(noted(&events, "started the change environment at http://localhost:"));
     let saved = fs::read_to_string(state.flows[0].dir.join("where.txt")).unwrap();
-    assert!(saved.starts_with("change at http://localhost:"), "{saved}");
+    assert!(saved.starts_with("at http://localhost:"), "{saved}");
+    assert!(noted(&events, "started the base environment at http://localhost:"));
+    assert!(state.differences.is_empty(), "each copy's own address is not a difference");
 }
 
 #[test]

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::compare::Sorted;
 use crate::flow::StepFailure;
 use crate::slice::{self, Slice};
 
@@ -77,6 +78,14 @@ pub enum Event {
         snapshots: Vec<String>,
         dir: PathBuf,
         failure: Option<StepFailure>,
+    },
+    DifferencesFound {
+        phase: String,
+        differences: Vec<Sorted>,
+    },
+    DifferencesAccepted {
+        phase: String,
+        ids: Vec<String>,
     },
     RecoveryStarted {
         phase: String,
@@ -192,6 +201,14 @@ impl Event {
                 "flow {flow} failed on the {target} at step {}, {}:\n{}",
                 failure.step, failure.description, failure.message
             ),
+            Event::DifferencesFound { differences, .. } if differences.is_empty() => {
+                "no differences between before and after the change".to_owned()
+            }
+            Event::DifferencesFound { differences, .. } => {
+                let lines: Vec<String> = differences.iter().map(Sorted::describe).collect();
+                format!("differences between before and after the change:\n{}", lines.join("\n"))
+            }
+            Event::DifferencesAccepted { ids, .. } => format!("accepted {} differences", ids.len()),
             Event::RecoveryStarted {
                 command,
                 attempt,

@@ -9,11 +9,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::chrome;
+use crate::compare::{self, Accepted, Difference, Normaliser, Sorted, Verdict};
 use crate::config::{EnvConfig, RepoConfig};
 use crate::environment;
 use crate::error::Result;
 use crate::event::{Control, Event, Expect};
-use crate::flow::{self, Flow};
+use crate::flow::{self, Flow, Replay};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
@@ -33,6 +34,10 @@ const COMPLETION_ATTEMPTS: u32 = 2;
 const SLICES_FILE: &str = "slices.toml";
 const SLICE_PAUSE: &str = "slice";
 const CHANGE: &str = "change";
+const BASE: &str = "base";
+const DIFFERENCES: &str = "differences";
+const VERIFICATION: &str = "verification";
+const ACCEPTED_FILE: &str = "accepted.json";
 const SLUG_CHARS: usize = 40;
 
 enum Stop {
@@ -144,7 +149,34 @@ struct Session {
     start_branch: Option<String>,
     prototype_dir: PathBuf,
     environment: Option<EnvConfig>,
+    normaliser: Normaliser,
     changed: bool,
+}
+
+struct Checks<'a> {
+    environment: Option<&'a EnvConfig>,
+    normaliser: &'a Normaliser,
+    wait: bool,
+}
+
+struct Replayed {
+    replay: Replay,
+}
+
+impl Replayed {
+    fn failure(&self, phase: &str) -> Option<Failure> {
+        let failure = self.replay.failure.as_ref()?;
+        let flow = &self.replay.flow;
+        Some(Failure {
+            command: flow.clone(),
+            message: format!(
+                "{phase}: flow {flow} failed at step {}, {}\n{}",
+                failure.step, failure.description, failure.message
+            ),
+            run: failure.description.clone(),
+            output: failure.message.clone(),
+        })
+    }
 }
 
 struct Built {
@@ -171,6 +203,7 @@ impl Worker<'_> {
             fragments,
             pipeline,
             environment,
+            normalise,
         } = self.workspace.setup()?;
 
         let workdir = store::worktree_dir(&self.workspace.repo, self.id);
@@ -198,6 +231,7 @@ impl Worker<'_> {
             start_branch: git::current_branch(&self.workspace.repo),
             prototype_dir: self.store.artifact_path(self.id, PROTOTYPE),
             environment,
+            normaliser: Normaliser::new(&normalise).map_err(Stop::Failed)?,
             changed: false,
         };
         let mut rest = pipeline.phases.as_slice();
@@ -327,7 +361,14 @@ impl Worker<'_> {
             PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, artifacts)?,
             PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
             PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, artifacts)?,
-            PhaseKind::Verify(verify) => self.verify_phase(&brief, verify, session.environment.as_ref(), artifacts)?,
+            PhaseKind::Verify(verify) => {
+                let checks = Checks {
+                    environment: session.environment.as_ref(),
+                    normaliser: &session.normaliser,
+                    wait: !auto,
+                };
+                self.verify_phase(&brief, verify, &checks, artifacts)?
+            }
         }
         if !matches!(phase.kind, PhaseKind::Gate(_)) {
             session.changed = git::snapshot(&session.workdir)? != before;
@@ -802,7 +843,7 @@ impl Worker<'_> {
         fix: Option<&str>,
         attempts: u32,
         artifacts: &Artifacts,
-        check: impl Fn() -> std::result::Result<Option<Failure>, Stop>,
+        mut check: impl FnMut() -> std::result::Result<Option<Failure>, Stop>,
     ) -> std::result::Result<(), Stop> {
         let mut attempt = 0;
         loop {
@@ -828,65 +869,227 @@ impl Worker<'_> {
         &self,
         brief: &Brief<'_>,
         verify: &Verify,
-        environment: Option<&EnvConfig>,
-        artifacts: &Artifacts,
+        checks: &Checks<'_>,
+        artifacts: &mut Artifacts,
     ) -> std::result::Result<(), Stop> {
         if flow::load_all(brief.workdir)?.is_empty() {
             return self.note("skipped: there are no flows in .ralph/flows");
         }
-        self.until_passing(brief, verify.fix.as_deref(), verify.attempts, artifacts, || {
+        let base_dir = self.store.artifact_path(self.id, BASE);
+        let verified = self.verify_change(brief, verify, checks, &base_dir, artifacts);
+        if base_dir.exists() {
+            git::remove_worktree(&self.workspace.repo, &base_dir);
+        }
+        verified
+    }
+
+    fn verify_change(
+        &self,
+        brief: &Brief<'_>,
+        verify: &Verify,
+        checks: &Checks<'_>,
+        base_dir: &Path,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        let phase = brief.phase;
+        let accepted_path = store::state_dir(&self.workspace.repo).join(ACCEPTED_FILE);
+        let mut before: Option<(Vec<Flow>, Vec<Replayed>)> = None;
+        let mut attempt = 0;
+        loop {
+            let mut after = Vec::new();
+            self.until_passing(brief, verify.fix.as_deref(), verify.attempts, artifacts, || {
+                let flows = flow::load_all(brief.workdir)?;
+                after = self.replay_flows(brief, &flows, checks, CHANGE, brief.workdir)?;
+                Ok(after.iter().find_map(|replayed| replayed.failure(phase)))
+            })?;
             let flows = flow::load_all(brief.workdir)?;
-            self.replay_flows(brief, &flows, environment, CHANGE)
-        })
+            if before.as_ref().is_none_or(|(known, _)| *known != flows) {
+                if !base_dir.exists() {
+                    git::add_detached_worktree(&self.workspace.repo, base_dir, brief.run_base)?;
+                }
+                let replayed = self.replay_flows(brief, &flows, checks, BASE, base_dir)?;
+                for failed in replayed.iter().filter(|replayed| replayed.replay.failure.is_some()) {
+                    self.note(&format!("flow {} does not complete before the change", failed.replay.flow))?;
+                }
+                before = Some((flows, replayed));
+            }
+            let base = before.as_ref().map(|(_, replayed)| replayed.as_slice()).unwrap_or_default();
+            let differences: Vec<Difference> = after
+                .iter()
+                .flat_map(|change| {
+                    let base = base.iter().find(|base| base.replay.flow == change.replay.flow);
+                    let snapshots = base.map(|base| base.replay.snapshots.as_slice()).unwrap_or_default();
+                    compare::compare(&change.replay.flow, snapshots, &change.replay.snapshots)
+                })
+                .collect();
+            let mut accepted = Accepted::load(&accepted_path)?;
+            let (known, new): (Vec<Difference>, Vec<Difference>) =
+                differences.into_iter().partition(|difference| accepted.contains(difference));
+            if !known.is_empty() {
+                self.note(&plural(known.len(), "difference accepted earlier", "differences accepted earlier"))?;
+            }
+            let mut found: Vec<Sorted> = known.into_iter().map(|difference| Sorted::unsorted(difference, true)).collect();
+            let sorted = self.sort_differences(brief, verify, &new, artifacts)?;
+            found.extend(sorted.iter().cloned());
+            self.emit(Event::DifferencesFound {
+                phase: phase.to_owned(),
+                differences: found,
+            })?;
+            if new.is_empty() {
+                return Ok(());
+            }
+            let report = compare::report(&sorted);
+            let accept = |accepted: &mut Accepted| -> std::result::Result<(), Stop> {
+                accepted.accept(&new);
+                accepted.save(&accepted_path)?;
+                Ok(self.emit(Event::DifferencesAccepted {
+                    phase: phase.to_owned(),
+                    ids: new.iter().map(|difference| difference.id.clone()).collect(),
+                })?)
+            };
+            let feedback = if checks.wait && verify.approve {
+                let mark = self.store.controls(self.id)?.len();
+                self.emit(Event::ApprovalRequested {
+                    phase: phase.to_owned(),
+                    artifact: DIFFERENCES.to_owned(),
+                    content: report,
+                })?;
+                let Control::Revise { feedback } =
+                    self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))?
+                else {
+                    accept(&mut accepted)?;
+                    return Ok(self.emit(Event::Approved {
+                        phase: phase.to_owned(),
+                        artifact: DIFFERENCES.to_owned(),
+                    })?);
+                };
+                self.emit(Event::RevisionRequested {
+                    phase: phase.to_owned(),
+                    feedback: feedback.clone(),
+                })?;
+                Some(feedback)
+            } else {
+                let doubtful: Vec<String> = sorted
+                    .iter()
+                    .filter(|sorted| sorted.verdict != Some(Verdict::Intended))
+                    .map(|sorted| sorted.difference.name())
+                    .collect();
+                if doubtful.is_empty() {
+                    return accept(&mut accepted);
+                }
+                if attempt == verify.attempts {
+                    return Err(Stop::Failed(format!(
+                        "{phase}: possible regression in {}\n{report}",
+                        doubtful.join(", ")
+                    )));
+                }
+                attempt += 1;
+                None
+            };
+            let Some(fix) = verify.fix.as_ref() else {
+                return Err(Stop::Failed(format!(
+                    "{phase}: the differences were sent back, but this phase has no `fix` fragment to send them to"
+                )));
+            };
+            let context = brief.context(artifacts, None, feedback.as_deref(), None);
+            self.run_agent(&brief.fragments.render(fix, &context)?, brief.workdir, None)?;
+        }
+    }
+
+    fn sort_differences(
+        &self,
+        brief: &Brief<'_>,
+        verify: &Verify,
+        differences: &[Difference],
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<Vec<Sorted>, Stop> {
+        artifacts.insert(DIFFERENCES.to_owned(), compare::listing(differences));
+        artifacts.insert(VERIFICATION.to_owned(), String::new());
+        let unsorted = || {
+            differences
+                .iter()
+                .map(|difference| Sorted::unsorted(difference.clone(), false))
+                .collect()
+        };
+        let Some(triage) = verify.triage.as_ref().filter(|_| !differences.is_empty()) else {
+            return Ok(unsorted());
+        };
+        let mut feedback: Option<String> = None;
+        for completion in 0..=COMPLETION_ATTEMPTS {
+            let written = self
+                .produce(brief, triage, Some(VERIFICATION), feedback.as_deref(), artifacts)?
+                .unwrap_or_default();
+            match compare::sort(&written, differences) {
+                Ok(sorted) => {
+                    artifacts.insert(VERIFICATION.to_owned(), written);
+                    return Ok(sorted);
+                }
+                Err(missing) if completion < COMPLETION_ATTEMPTS => {
+                    let missing = missing.join(", ");
+                    self.note(&format!("the report has no verdict for {missing}; sending it back"))?;
+                    feedback = Some(format!(
+                        "The report has no verdict in the required form for: {missing}. Write the whole report again."
+                    ));
+                }
+                Err(_) => {}
+            }
+        }
+        self.note("the differences could not be sorted; a person has to judge them")?;
+        Ok(unsorted())
     }
 
     fn replay_flows(
         &self,
         brief: &Brief<'_>,
         flows: &[Flow],
-        environment: Option<&EnvConfig>,
+        checks: &Checks<'_>,
         name: &str,
-    ) -> std::result::Result<Option<Failure>, Stop> {
-        let running = match environment {
-            Some(config) => Some(self.start_environment(config, name, brief.workdir)?),
+        dir: &Path,
+    ) -> std::result::Result<Vec<Replayed>, Stop> {
+        let running = match checks.environment {
+            Some(config) => Some(self.start_environment(config, name, dir)?),
             None => None,
         };
+        let url = running.as_ref().and_then(|running| running.url.as_deref());
         let target = flow::Target {
-            url: running.as_ref().and_then(|running| running.url.as_deref()),
-            dir: brief.workdir,
+            url,
+            dir,
             vars: running.as_ref().map(environment::Running::vars).unwrap_or_default(),
         };
+        let port = running.as_ref().map(|running| format!(":{}", running.port)).unwrap_or_default();
+        let place = dir.to_string_lossy();
+        let literals = [
+            (url.unwrap_or_default(), "<url>"),
+            (port.as_str(), ":<port>"),
+            (place.as_ref(), "<dir>"),
+        ];
+        let mut replayed = Vec::with_capacity(flows.len());
         for flow in flows {
             if self.cancelled() {
                 return Err(Stop::Cancelled);
             }
-            let replay = flow::replay(flow, &target, &chrome::Installed);
-            let dir = self.store.artifact_path(self.id, "flows").join(name).join(&flow.name);
-            std::fs::create_dir_all(&dir)?;
-            for snapshot in &replay.snapshots {
-                std::fs::write(dir.join(format!("{}.txt", snapshot.name)), &snapshot.text)?;
+            let mut replay = flow::replay(flow, &target, &chrome::Installed);
+            let saved = self.store.artifact_path(self.id, "flows").join(name).join(&flow.name);
+            std::fs::create_dir_all(&saved)?;
+            for snapshot in &mut replay.snapshots {
+                std::fs::write(saved.join(format!("{}.txt", snapshot.name)), &snapshot.text)?;
+                snapshot.text = checks.normaliser.apply(&snapshot.text, &literals);
             }
             self.emit(Event::FlowReplayed {
                 phase: brief.phase.to_owned(),
                 flow: flow.name.clone(),
                 target: name.to_owned(),
                 snapshots: replay.snapshots.iter().map(|snapshot| snapshot.name.clone()).collect(),
-                dir,
+                dir: saved,
                 failure: replay.failure.clone(),
             })?;
-            if let Some(failure) = replay.failure {
-                return Ok(Some(Failure {
-                    command: flow.name.clone(),
-                    message: format!(
-                        "{}: flow {} failed at step {}, {}\n{}",
-                        brief.phase, flow.name, failure.step, failure.description, failure.message
-                    ),
-                    run: failure.description,
-                    output: failure.message,
-                }));
+            let failed = replay.failure.is_some();
+            replayed.push(Replayed { replay });
+            if failed && name == CHANGE {
+                break;
             }
         }
-        Ok(None)
+        Ok(replayed)
     }
 
     fn start_environment(&self, config: &EnvConfig, name: &str, dir: &Path) -> std::result::Result<environment::Running, Stop> {

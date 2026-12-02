@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compare::Rule;
 use crate::error::{Error, Result};
 use crate::pipeline::RawPhase;
 use crate::runner::OutputFormat;
@@ -24,6 +25,8 @@ pub struct RepoConfig {
     pub runners: BTreeMap<String, RunnerConfig>,
     #[serde(default)]
     pub env: Option<EnvConfig>,
+    #[serde(default)]
+    pub normalise: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

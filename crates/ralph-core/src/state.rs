@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::compare::Sorted;
 use crate::event::{Event, Record};
 use crate::flow::StepFailure;
 use crate::id::RunId;
@@ -125,6 +126,7 @@ pub struct RunState {
     pub prototype: Option<Prototype>,
     pub slices: Vec<SliceState>,
     pub flows: Vec<FlowState>,
+    pub differences: Vec<Sorted>,
     pub event_count: u64,
 }
 
@@ -150,6 +152,7 @@ impl RunState {
                         prototype: None,
                         slices: Vec::new(),
                         flows: Vec::new(),
+                        differences: Vec::new(),
                         event_count: 1,
                     });
                 }
@@ -187,6 +190,11 @@ impl RunState {
                     dir: dir.clone(),
                     failure: failure.clone(),
                 });
+            }
+            Event::DifferencesFound { differences, .. } => self.differences = differences.clone(),
+            Event::DifferencesAccepted { ids, .. } => {
+                let accepted = self.differences.iter_mut().filter(|sorted| ids.contains(&sorted.difference.id));
+                accepted.for_each(|sorted| sorted.accepted = true);
             }
             Event::PrototypeBuilt {
                 branch,

@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
+use crate::compare::{Normaliser, Rule};
 use crate::config::{self, EnvConfig, RepoConfig};
+use crate::error::Error;
 use crate::error::Result;
 use crate::fragments::Fragments;
 use crate::pipeline::Pipeline;
@@ -19,6 +21,7 @@ pub struct Setup {
     pub fragments: Fragments,
     pub pipeline: Pipeline,
     pub environment: Option<EnvConfig>,
+    pub normalise: Vec<Rule>,
 }
 
 impl Workspace {
@@ -44,11 +47,16 @@ impl Workspace {
         let profile = Profile::from_config(&self.repo, &config)?;
         let fragments = Fragments::load(&self.repo, self.user_dir.as_deref())?;
         let pipeline = Pipeline::resolve(&config.pipeline, &profile, &fragments, &config::config_path(&self.repo))?;
+        Normaliser::new(&config.normalise).map_err(|message| Error::Config {
+            path: config::config_path(&self.repo),
+            message,
+        })?;
         Ok(Setup {
             profile,
             fragments,
             pipeline,
             environment: config.env,
+            normalise: config.normalise,
         })
     }
 }

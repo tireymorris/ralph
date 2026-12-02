@@ -217,6 +217,32 @@ fn a_runs_flow_results_are_shown() {
 }
 
 #[test]
+fn differences_from_before_the_change_are_shown_and_accepted_in_the_app() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph/flows")).unwrap();
+    std::fs::write(dir.path().join(".ralph/config.toml"), "[[pipeline]]\nname = \"implement\"\nkind = \"agent\"\nprompt = \"implement\"\n\n[[pipeline]]\nname = \"verify\"\nkind = \"verify\"\n").unwrap();
+    std::fs::write(
+        dir.path().join(".ralph/flows/files.toml"),
+        "[[step]]\nrun = \"ls\"\nsnapshot = \"listing\"\n",
+    )
+    .unwrap();
+    ralph_core::testkit::git(dir.path(), &["add", "-A"]);
+    ralph_core::testkit::git(dir.path(), &["commit", "-q", "-m", "add a flow"]);
+    let mut app = interactive_app(&dir, MockRunner::with_lines(["x"]).touching("extra.txt"));
+
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+
+    assert_eq!(app.difference_lines(), ["files/listing (changed), not sorted"]);
+    assert!(matches!(app.waiting(), Some(Waiting::Approval { content, .. }) if content.contains("+extra.txt")));
+
+    app.update(Message::ApprovePressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+
+    assert_eq!(app.difference_lines(), ["files/listing (changed), accepted"]);
+}
+
+#[test]
 fn every_engine_capability_has_a_place_in_the_app() {
     for capability in Capability::ALL {
         assert!(!App::surface_for(capability).is_empty());

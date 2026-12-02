@@ -241,6 +241,42 @@ fn a_runs_flow_results_are_shown_as_json_and_as_text() {
     assert!(text.contains("hello on the change: passed, 1 snapshot in "), "{text}");
 }
 
+#[test]
+fn differences_from_before_the_change_are_shown_and_accepted_by_approving() {
+    let repo = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
+    std::fs::write(repo.path().join(".ralph/config.toml"), "[[pipeline]]\nname = \"implement\"\nkind = \"agent\"\nprompt = \"implement\"\n\n[[pipeline]]\nname = \"verify\"\nkind = \"verify\"\n").unwrap();
+    std::fs::write(
+        repo.path().join(".ralph/flows/history.toml"),
+        "[[step]]\nrun = \"git log --oneline | wc -l\"\nsnapshot = \"commits\"\n",
+    )
+    .unwrap();
+    ralph_core::testkit::git(repo.path(), &["add", "-A"]);
+    ralph_core::testkit::git(repo.path(), &["commit", "-q", "-m", "add a flow"]);
+    let run = start_with(repo.path(), &[], &["--json", "run", "start", "add a thing"]);
+
+    let (code, last) = watch(repo.path(), &run);
+    let shown = json(&ralph(repo.path(), &[], &["--json", "run", "differences", &run]));
+    let text = ralph(repo.path(), &[], &["run", "differences", &run]);
+
+    assert_eq!((code, last["artifact"].as_str()), (Some(2), Some("differences")));
+    assert_eq!(
+        (shown[0]["flow"].as_str(), shown[0]["kind"].as_str(), shown[0]["accepted"].as_bool()),
+        (Some("history"), Some("changed"), Some(false))
+    );
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text.contains("history/commits (changed), not sorted") && text.contains("+++ after"),
+        "{text}"
+    );
+
+    ralph(repo.path(), &[], &["run", "approve", &run]);
+    let (code, _) = watch(repo.path(), &run);
+    let shown = json(&ralph(repo.path(), &[], &["--json", "run", "differences", &run]));
+
+    assert_eq!((code, shown[0]["accepted"].as_bool()), (Some(0), Some(true)));
+}
+
 fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
     let watched = ralph(repo, &[], &["--json", "run", "watch", run]);
     (watched.status.code(), json_lines(&watched).pop().unwrap())

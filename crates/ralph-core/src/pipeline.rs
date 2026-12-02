@@ -61,6 +61,7 @@ pub struct RawPhase {
     pub attempts: Option<u32>,
     pub when_changed: Option<bool>,
     pub rounds: Option<u32>,
+    pub triage: Option<String>,
     pub remote: Option<String>,
     pub command: Option<Vec<String>>,
     pub per_slice: Option<bool>,
@@ -112,6 +113,9 @@ pub struct Verify {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
     pub attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub triage: Option<String>,
+    pub approve: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -307,8 +311,9 @@ impl Pipeline {
                     }
                 }
                 "verify" => {
-                    if let Some(fix) = phase.fix.as_ref().filter(|fix| !fragments.contains(fix)) {
-                        return Err(invalid(format!("phase {name:?}: there is no fragment named {fix:?}")));
+                    let named = [&phase.fix, &phase.triage];
+                    if let Some(missing) = named.into_iter().flatten().find(|fragment| !fragments.contains(fragment)) {
+                        return Err(invalid(format!("phase {name:?}: there is no fragment named {missing:?}")));
                     }
                     if phase.attempts.is_some() && phase.fix.is_none() {
                         return Err(invalid(format!(
@@ -318,6 +323,8 @@ impl Pipeline {
                     PhaseKind::Verify(Verify {
                         attempts: phase.fix.as_ref().map_or(0, |_| phase.attempts.unwrap_or(DEFAULT_ATTEMPTS)),
                         fix: phase.fix.clone(),
+                        triage: phase.triage.clone(),
+                        approve: phase.approve.unwrap_or(true),
                     })
                 }
                 "publish" => {
@@ -465,6 +472,8 @@ impl Pipeline {
                     PhaseKind::Verify(Verify {
                         fix: Some("fix-flow".into()),
                         attempts: DEFAULT_ATTEMPTS,
+                        triage: Some("triage".into()),
+                        approve: true,
                     }),
                 ),
                 phase(
@@ -521,7 +530,12 @@ impl Pipeline {
                         } else {
                             String::new()
                         };
-                        format!("verify, starts the environment and replays the flows in .ralph/flows against the change{fixes}")
+                        let waits = if verify.approve {
+                            ", waits for approval of what differs from before the change"
+                        } else {
+                            ""
+                        };
+                        format!("verify, starts the environment and replays the flows in .ralph/flows against the change{fixes}{waits}")
                     }
                     PhaseKind::Gate(gate) => {
                         let expects = if gate.expect == Expect::Fail { ", which must fail" } else { "" };
