@@ -1,9 +1,12 @@
 [package]
-name = "ralph-app"
+name = "ralph"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[lib]
+name = "ralph_app"
 
 [dependencies]
 ralph-core.workspace = true

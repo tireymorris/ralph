@@ -9,10 +9,10 @@ v2 is a rebuild in Rust. The v1 Go implementation lives on `main`.
 You need [Rust](https://rustup.rs) 1.90 or newer and git. Then:
 
 ```bash
-cargo install --locked --git https://github.com/tireymorris/ralph --branch v2 ralph-app
+cargo install --locked --git https://github.com/tireymorris/ralph --branch v2 ralph
 ```
 
-This builds `ralph-app` into `~/.cargo/bin` (a couple of minutes the first time). Run the same command again to update, and `cargo uninstall ralph-app` to remove it. If `ralph-app` is not found afterwards, add `~/.cargo/bin` to your `PATH`.
+This builds `ralph` into `~/.cargo/bin` (a couple of minutes the first time). Run the same command again to update, and `cargo uninstall ralph` to remove it. If `ralph` is not found afterwards, add `~/.cargo/bin` to your `PATH`.
 
 Ralph drives other tools as it works. Install the ones for the parts you want:
 
@@ -23,11 +23,11 @@ Ralph drives other tools as it works. Install the ones for the parts you want:
 | Chrome or Chromium | Flows that use a browser. |
 | `ffmpeg` | The demo video. Without it you still get screenshots and a transcript. |
 
-To try it without spending anything on agents, start it with the built-in mock agent: `RALPH_RUNNER=mock ralph-app`.
+To try it without spending anything on agents, start it with the built-in mock agent: `RALPH_RUNNER=mock ralph`.
 
 ## Use
 
-Run `ralph-app`. It opens the repository you start it in, or the last one you used; **Open a repository** and the **switch** link under the name pick another. Ralph keeps its state in `.ralph/state/` inside the repository and hides it from git itself.
+Run `ralph`. It opens the repository you start it in, or the last one you used; **Open a repository** and the **switch** link under the name pick another. Ralph keeps its state in `.ralph/state/` inside the repository and hides it from git itself.
 
 1. **Set up, once per repository.** Ralph checks its work in your running app, so it has to know how to start it. Press **Set up**: an agent reads the repository, works out how to start the app, starts it, writes a few starter flows and replays them, then shows you what it found. Approve and it is saved to `.ralph/config.toml`. Add a hint first if there is something the repository does not say, like "start it the way bin/dev does". You can skip this; Ralph then builds and tests but cannot check the running app or record a demo.
 2. **New change.** Say what to build the way you would to a teammate and press **Start**. The two boxes run it without stopping for questions or approvals, or check in with you after each slice.
@@ -128,5 +128,5 @@ Agent instructions are Jinja templates. Saving one on the Agents screen writes `
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-RALPH_SCREENS_DIR=<dir> cargo test -p ralph-app --test screens   # a picture of every app screen
+RALPH_SCREENS_DIR=<dir> cargo test -p ralph --test screens   # a picture of every app screen
 ```
