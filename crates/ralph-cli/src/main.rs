@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 #[cfg(test)]
 use ralph_core::command::Capability;
 use ralph_core::command::{Command, Outcome};
+use ralph_core::config::EnvConfig;
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
 use ralph_core::state::{RunSummary, SliceState, Status, Waiting};
@@ -46,6 +47,15 @@ enum Area {
     /// Inspect the phases a run goes through
     #[command(subcommand)]
     Pipeline(PipelineAction),
+    /// Inspect the environment Ralph starts to exercise a change
+    #[command(subcommand)]
+    Env(EnvAction),
+}
+
+#[derive(Subcommand)]
+enum EnvAction {
+    /// Show the commands that start, check, seed and stop the environment
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -125,6 +135,7 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::ListFragments => ["fragment", "list"],
         Capability::ShowFragment => ["fragment", "show"],
         Capability::ShowPipeline => ["pipeline", "show"],
+        Capability::ShowEnvironment => ["env", "show"],
     }
 }
 
@@ -165,6 +176,14 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         Area::Pipeline(PipelineAction::Show) => {
             let pipeline = engine.pipeline()?;
             print(cli, &pipeline, pipeline.describe())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Area::Env(EnvAction::Show) => {
+            let environment = engine.environment()?;
+            let lines = environment
+                .as_ref()
+                .map_or_else(|| vec!["no environment configured".to_owned()], EnvConfig::describe);
+            print(cli, &environment, lines)?;
             return Ok(ExitCode::SUCCESS);
         }
     };

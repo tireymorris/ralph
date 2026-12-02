@@ -81,6 +81,8 @@ fn view(app: &App) -> Element<'_, Message> {
         lines(&slices),
         text("Pipeline").size(14),
         lines(app.pipeline_lines()),
+        text(if app.environment_lines().is_empty() { "" } else { "Environment" }).size(14),
+        lines(app.environment_lines()),
         text("Repo profile").size(14),
         lines(app.profile_lines()),
         text("Fragments").size(14),

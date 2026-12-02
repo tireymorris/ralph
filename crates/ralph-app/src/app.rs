@@ -44,6 +44,7 @@ pub struct App {
     error: Option<String>,
     profile_lines: Vec<String>,
     pipeline_lines: Vec<String>,
+    environment_lines: Vec<String>,
     fragment_rows: Vec<(String, &'static str)>,
     viewed_fragment: Option<(String, String)>,
 }
@@ -64,6 +65,7 @@ impl App {
             error: None,
             profile_lines: Vec::new(),
             pipeline_lines: Vec::new(),
+            environment_lines: Vec::new(),
             fragment_rows: Vec::new(),
             viewed_fragment: None,
         };
@@ -90,6 +92,7 @@ impl App {
             Capability::ListFragments => "fragment list",
             Capability::ShowFragment => "fragment viewer",
             Capability::ShowPipeline => "pipeline panel",
+            Capability::ShowEnvironment => "environment panel",
         }
     }
 
@@ -192,6 +195,10 @@ impl App {
         &self.pipeline_lines
     }
 
+    pub fn environment_lines(&self) -> &[String] {
+        &self.environment_lines
+    }
+
     pub fn fragment_rows(&self) -> &[(String, &'static str)] {
         &self.fragment_rows
     }
@@ -270,6 +277,10 @@ impl App {
         };
         self.pipeline_lines = match self.engine.pipeline() {
             Ok(pipeline) => pipeline.describe(),
+            Err(error) => vec![error.to_string()],
+        };
+        self.environment_lines = match self.engine.environment() {
+            Ok(environment) => environment.map(|environment| environment.describe()).unwrap_or_default(),
             Err(error) => vec![error.to_string()],
         };
         if let Ok(fragments) = self.engine.fragments() {

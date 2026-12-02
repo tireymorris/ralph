@@ -1,6 +1,7 @@
 pub mod command;
 pub mod config;
 pub mod engine;
+pub mod environment;
 pub mod error;
 pub mod event;
 pub mod fragments;

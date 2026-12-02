@@ -33,6 +33,7 @@ ralph run prototype <id>        # the prototype's branch, notes and screenshots
 ralph run cancel <id>
 ralph profile show              # commands and convention files Ralph will use
 ralph pipeline show             # the phases a run goes through
+ralph env show                  # the commands that start, check, seed and stop the environment
 ralph fragment list             # prompt fragments and where each comes from
 ralph fragment show <name>
 ralph-app [repo]                # desktop app for the same runs and settings
@@ -149,6 +150,20 @@ approve = true                  # default; not skipped by --auto
 remote = "origin"
 command = ["gh", "pr", "create", "--draft", "--title", "{title}", "--body-file", "{body_file}", "--head", "{branch}", "--base", "{base}"]
 ```
+
+The environment is how Ralph starts the application to exercise a change. Each copy gets a free port and runs in its own directory, so the code before the change and the code after it can run side by side:
+
+```toml
+[env]
+up = "bin/dev --port $RALPH_PORT"     # starts the application; may keep running
+ready = "curl -sf $RALPH_URL/health"  # polled until it passes
+seed = "bin/seed"                     # run once the environment is ready
+down = "bin/stop"                     # run after the up process is stopped
+url = "http://localhost:{port}"
+ready_timeout_secs = 120              # default
+```
+
+Every command sees `RALPH_ENV` (`base` or `change`), `RALPH_PORT` and `RALPH_URL`. Without `ready`, the environment is ready when `up` exits successfully.
 
 Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md` in a repository, or `~/.config/ralph/fragments/<name>.md` for yourself (`RALPH_CONFIG_DIR` moves that directory). A repository fragment beats a user fragment, which beats the built-in of the same name; new names add new fragments. Fragments can `{% include "other" %}` each other and use:
 

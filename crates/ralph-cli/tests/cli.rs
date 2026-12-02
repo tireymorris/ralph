@@ -165,6 +165,27 @@ fn the_pipeline_is_shown_as_json_and_as_text() {
     assert!(String::from_utf8_lossy(&text.stdout).contains("implement: agent, prompt fragment implement"));
 }
 
+#[test]
+fn the_environment_is_shown_as_json_and_as_text() {
+    let repo = ralph_core::testkit::git_repo();
+    let none = ralph(repo.path(), &[], &["env", "show"]);
+    assert!(String::from_utf8_lossy(&none.stdout).contains("no environment configured"));
+    assert!(json(&ralph(repo.path(), &[], &["--json", "env", "show"])).is_null());
+    std::fs::create_dir_all(repo.path().join(".ralph")).unwrap();
+    std::fs::write(
+        repo.path().join(".ralph/config.toml"),
+        "[env]\nup = \"make dev\"\nurl = \"http://localhost:{port}\"\n",
+    )
+    .unwrap();
+
+    let shown = json(&ralph(repo.path(), &[], &["--json", "env", "show"]));
+    assert_eq!(shown["up"], "make dev");
+    assert_eq!(shown["ready_timeout_secs"], 120);
+
+    let text = ralph(repo.path(), &[], &["env", "show"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("url: http://localhost:{port}"));
+}
+
 fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
     let watched = ralph(repo, &[], &["--json", "run", "watch", run]);
     (watched.status.code(), json_lines(&watched).pop().unwrap())

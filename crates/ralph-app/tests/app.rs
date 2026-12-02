@@ -173,6 +173,18 @@ fn the_pipeline_is_shown() {
 }
 
 #[test]
+fn the_environment_is_shown_when_the_repository_configures_one() {
+    let dir = ralph_core::testkit::git_repo();
+    assert!(app(&dir, MockRunner::with_lines(["x"])).environment_lines().is_empty());
+    std::fs::create_dir_all(dir.path().join(".ralph")).unwrap();
+    std::fs::write(dir.path().join(".ralph/config.toml"), "[env]\nup = \"make dev\"\n").unwrap();
+
+    let app = app(&dir, MockRunner::with_lines(["x"]));
+
+    assert_eq!(app.environment_lines()[0], "up: make dev");
+}
+
+#[test]
 fn every_engine_capability_has_a_place_in_the_app() {
     for capability in Capability::ALL {
         assert!(!App::surface_for(capability).is_empty());

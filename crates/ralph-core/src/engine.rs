@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::command::{Command, Outcome};
+use crate::config::{EnvConfig, RepoConfig};
 use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
 use crate::fragments::Fragments;
@@ -137,6 +138,10 @@ impl Engine {
 
     pub fn pipeline(&self) -> Result<Pipeline> {
         Ok(self.workspace.setup()?.pipeline)
+    }
+
+    pub fn environment(&self) -> Result<Option<EnvConfig>> {
+        Ok(RepoConfig::load(&self.workspace.repo)?.env)
     }
 
     pub fn runs(&self) -> Result<Vec<RunSummary>> {

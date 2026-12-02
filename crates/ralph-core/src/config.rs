@@ -3,7 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::pipeline::RawPhase;
@@ -22,6 +22,43 @@ pub struct RepoConfig {
     pub runner: Option<String>,
     #[serde(default)]
     pub runners: BTreeMap<String, RunnerConfig>,
+    #[serde(default)]
+    pub env: Option<EnvConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvConfig {
+    pub up: String,
+    pub ready: Option<String>,
+    pub seed: Option<String>,
+    pub down: Option<String>,
+    pub url: Option<String>,
+    #[serde(default = "default_ready_timeout")]
+    pub ready_timeout_secs: u64,
+}
+
+fn default_ready_timeout() -> u64 {
+    120
+}
+
+impl EnvConfig {
+    pub fn describe(&self) -> Vec<String> {
+        let optional = [
+            ("ready", &self.ready),
+            ("seed", &self.seed),
+            ("down", &self.down),
+            ("url", &self.url),
+        ];
+        let mut lines = vec![format!("up: {}", self.up)];
+        lines.extend(
+            optional
+                .into_iter()
+                .filter_map(|(name, value)| value.as_ref().map(|value| format!("{name}: {value}"))),
+        );
+        lines.push(format!("ready within: {}s", self.ready_timeout_secs));
+        lines
+    }
 }
 
 #[derive(Debug, Deserialize)]
