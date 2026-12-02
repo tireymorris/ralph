@@ -13,6 +13,8 @@ ralph-core = { path = "crates/ralph-core" }
 anyhow = "1"
 minijinja = { version = "2", features = ["loader"] }
 headless_chrome = "1"
+similar = "3"
+regex = "1"
 clap = { version = "4", features = ["derive"] }
 iced = { version = "0.14", features = ["tokio", "image"] }
 serde = { version = "1", features = ["derive"] }

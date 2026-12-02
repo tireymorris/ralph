@@ -1,5 +1,6 @@
 pub mod chrome;
 pub mod command;
+pub mod compare;
 pub mod config;
 pub mod engine;
 pub mod environment;
