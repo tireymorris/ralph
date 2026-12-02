@@ -71,7 +71,10 @@ fn view(app: &App) -> Element<'_, Message> {
                 .on_press(Message::FragmentSelected(name.clone())),
         )
     });
+    let slices = app.slice_lines();
     let settings = column![
+        text(if slices.is_empty() { "" } else { "Slices" }).size(14),
+        lines(&slices),
         text("Pipeline").size(14),
         lines(app.pipeline_lines()),
         text("Repo profile").size(14),

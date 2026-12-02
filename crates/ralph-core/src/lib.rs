@@ -10,6 +10,7 @@ pub mod pipeline;
 mod process;
 pub mod profile;
 pub mod runner;
+pub mod slice;
 pub mod state;
 pub mod store;
 #[cfg(feature = "testkit")]

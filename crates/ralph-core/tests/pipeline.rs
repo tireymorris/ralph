@@ -67,6 +67,7 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
         [
             "clarify",
             "design",
+            "slices",
             "tests",
             "red",
             "implement",
@@ -82,6 +83,7 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
         [
             "clarify",
             "design",
+            "slices",
             "tests",
             "red",
             "implement",

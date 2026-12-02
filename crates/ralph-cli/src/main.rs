@@ -97,6 +97,8 @@ enum RunAction {
     List,
     /// Show one run's state
     Show { run: RunId },
+    /// List the slices a run is building, in order
+    Slices { run: RunId },
     /// Stream a run's events until it finishes (exit 0), fails (1) or waits for a reply (2)
     Watch { run: RunId },
 }
@@ -111,6 +113,7 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::Revise => ["run", "revise"],
         Capability::ListRuns => ["run", "list"],
         Capability::ShowRun => ["run", "show"],
+        Capability::ListSlices => ["run", "slices"],
         Capability::WatchRun => ["run", "watch"],
         Capability::ShowProfile => ["profile", "show"],
         Capability::ListFragments => ["fragment", "list"],
@@ -207,6 +210,10 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
                     println!("{}", waiting_text(&run.id, waiting));
                 }
             }
+        }
+        RunAction::Slices { run } => {
+            let slices = engine.run(run)?.state.slices;
+            print(cli, &slices, vec![ralph_core::slice::describe(&slices)])?;
         }
         RunAction::Watch { run } => return watch(cli, &engine, run),
     }

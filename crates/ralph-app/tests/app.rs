@@ -214,8 +214,16 @@ fn a_design_can_be_sent_back_and_then_approved_in_the_app() {
     assert!(runner.prompts().pop().unwrap().contains("smaller steps"));
 
     app.update(Message::ApprovePressed);
+    tick_until(
+        &mut app,
+        |app| matches!(app.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "slices"),
+    );
+    assert!(app.slice_lines().is_empty());
+
+    app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     assert_eq!(app.waiting(), None);
+    assert_eq!(app.slice_lines(), ["1. Mock slice: The mock outcome."]);
 }
 
 #[test]

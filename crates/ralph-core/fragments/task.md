@@ -13,3 +13,10 @@ Follow this design. If you find it is wrong, do what is right and say what you c
 
 {{ artifacts.design }}
 {% endif %}
+{%- if artifacts.slices is defined %}
+## Slices
+
+Build the change as these slices, in this order, finishing and committing each before starting the next.
+
+{{ artifacts.slices }}
+{% endif %}

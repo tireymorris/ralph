@@ -196,6 +196,10 @@ fn an_agent_can_answer_questions_request_changes_and_approve_the_design() {
     let approved = json(&ralph(repo.path(), &[], &["--json", "run", "approve", &run]));
     assert_eq!(approved["outcome"], "approved");
     let (code, last) = watch(repo.path(), &run);
+    assert_eq!((code, last["artifact"].as_str()), (Some(2), Some("slices")));
+
+    ralph(repo.path(), &[], &["run", "approve", &run]);
+    let (code, last) = watch(repo.path(), &run);
     assert_eq!((code, last["type"].as_str()), (Some(0), Some("run_completed")));
 }
 
@@ -228,4 +232,18 @@ fn answers_and_feedback_may_start_with_a_dash() {
 
     assert!(answered.status.success(), "{answered:?}");
     assert!(revised.status.success(), "{revised:?}");
+}
+
+#[test]
+fn a_runs_slices_are_listed_as_json_and_as_text() {
+    let repo = ralph_core::testkit::git_repo();
+    let run = start(repo.path(), &[], "add a thing");
+    watch(repo.path(), &run);
+
+    let listed = json(&ralph(repo.path(), &[], &["--json", "run", "slices", &run]));
+    let text = ralph(repo.path(), &[], &["run", "slices", &run]);
+
+    assert_eq!(listed[0]["name"], "Mock slice");
+    assert_eq!(listed[0]["tests"][0], "a mock behaviour");
+    assert!(String::from_utf8_lossy(&text.stdout).contains("1. Mock slice"));
 }

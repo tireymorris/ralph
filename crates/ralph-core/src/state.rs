@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, Record};
 use crate::id::RunId;
+use crate::slice::Slice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +56,7 @@ pub struct RunState {
     pub branch: Option<String>,
     pub phase: Option<String>,
     pub pull_request: Option<String>,
+    pub slices: Vec<Slice>,
     pub event_count: u64,
 }
 
@@ -76,6 +78,7 @@ impl RunState {
                         branch: None,
                         phase: None,
                         pull_request: None,
+                        slices: Vec::new(),
                         event_count: 1,
                     });
                 }
@@ -97,6 +100,7 @@ impl RunState {
             | Event::CheckFinished { .. }
             | Event::ReviewFinished { .. }
             | Event::RecoveryStarted { .. } => {}
+            Event::SlicesPlanned { slices, .. } => self.slices.clone_from(slices),
             Event::PullRequestOpened { url } => self.pull_request = Some(url.clone()),
             Event::PhaseStarted { phase, .. } => self.phase = Some(phase.clone()),
             Event::RunStarted => self.status = Status::Running,

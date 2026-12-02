@@ -100,6 +100,8 @@ fn an_approved_design_is_handed_to_the_implementation() {
     );
 
     engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+    settle(&engine, &run);
+    engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
     let state = engine.wait_until_finished(&run, WAIT).unwrap();
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);

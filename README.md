@@ -27,6 +27,7 @@ ralph run approve <id>          # approve the design, or the pull request before
 ralph run revise <id> "..."     # send either back with feedback
 ralph run list
 ralph run show <id>
+ralph run slices <id>           # the slices the run is building, in order
 ralph run cancel <id>
 ralph profile show              # commands and convention files Ralph will use
 ralph pipeline show             # the phases a run goes through
@@ -45,16 +46,17 @@ Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touc
 
 1. `clarify`: an agent reads the code and writes down questions only a person can answer. The run waits for the answers (it moves on by itself when there are none).
 2. `design`: an agent writes the design: outcome, architecture, program design, alternatives, risks, test strategy, and whether the change has a user interface. Ralph sends a design with a missing part straight back to the agent. The run then waits until you approve it or send it back with feedback, as many times as you like.
-3. `tests`: an agent writes the tests for the change and nothing else.
-4. `red`: Ralph runs the test command and requires it to fail, which proves the tests test something. If it passes, the tests go back to the agent. This gate is skipped when the agent found nothing to test and changed nothing.
-5. `implement`: an agent makes the change, following the answers and the approved design, until the tests pass.
-6. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command goes back to an agent with its output, up to three times; after that the run fails with the output.
+3. `slices`: an agent splits the approved design into vertical slices, each with one outcome a user or caller could notice and the tests that prove it. Ralph sends an unusable list back to the agent, then waits for you to approve the list or send it back.
+4. `tests`: an agent writes the tests for the change and nothing else.
+5. `red`: Ralph runs the test command and requires it to fail, which proves the tests test something. If it passes, the tests go back to the agent. This gate is skipped when the agent found nothing to test and changed nothing.
+6. `implement`: an agent makes the change, following the answers and the approved design, until the tests pass.
+7. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command goes back to an agent with its output, up to three times; after that the run fails with the output.
 
-7. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
-8. `recheck`: the checks run again if the review changed anything.
-9. `publish`: an agent writes the pull request title and description. The run waits until you approve them or send them back. On approval Ralph pushes the branch and opens a draft pull request with `gh`. This phase is skipped when the repository has no `origin` remote or the run made no commits.
+8. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
+9. `recheck`: the checks run again if the review changed anything.
+10. `publish`: an agent writes the pull request title and description. The run waits until you approve them or send them back. On approval Ralph pushes the branch and opens a draft pull request with `gh`. This phase is skipped when the repository has no `origin` remote or the run made no commits.
 
-`--auto` (or the checkbox in the app) skips the questions and approves the design. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
+`--auto` (or the checkbox in the app) skips the questions and approves the design and the slices. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
 
 State lives in `.ralph/state/` (runs, logs, worktrees), which Ralph excludes from git locally.
 
@@ -89,6 +91,11 @@ prompt = "design"
 produces = "design"             # the agent must write this; later prompts can read it
 requires = ["## Risks"]         # lines it must contain, or it goes back to the agent
 approve = true                  # wait for approval before going on
+
+[[pipeline]]
+name = "slices"
+kind = "slices"                 # the agent writes the slice list; approve = true by default
+prompt = "slices"
 
 [[pipeline]]
 name = "tests"

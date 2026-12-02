@@ -78,6 +78,7 @@ impl App {
             Capability::Revise => "request changes form",
             Capability::ListRuns => "run list",
             Capability::ShowRun => "run header",
+            Capability::ListSlices => "slice list",
             Capability::WatchRun => "run timeline",
             Capability::ShowProfile => "profile panel",
             Capability::ListFragments => "fragment list",
@@ -204,6 +205,15 @@ impl App {
                 prompt: run.state.prompt.clone(),
                 selected: self.selected.as_ref() == Some(&run.id),
             })
+            .collect()
+    }
+
+    pub fn slice_lines(&self) -> Vec<String> {
+        let slices = self.selected_run().map(|run| run.state.slices.as_slice()).unwrap_or_default();
+        slices
+            .iter()
+            .enumerate()
+            .map(|(index, slice)| format!("{}. {}: {}", index + 1, slice.name, slice.outcome))
             .collect()
     }
 

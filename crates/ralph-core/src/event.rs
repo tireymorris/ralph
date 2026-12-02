@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::slice::{self, Slice};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -36,6 +38,10 @@ pub enum Event {
         #[serde(default)]
         expect: Expect,
         output: String,
+    },
+    SlicesPlanned {
+        phase: String,
+        slices: Vec<Slice>,
     },
     ReviewFinished {
         phase: String,
@@ -135,6 +141,7 @@ impl Event {
                 let listed: Vec<String> = findings.iter().map(|finding| format!("- {finding}")).collect();
                 format!("review round {round}: {} to address\n{}", findings.len(), listed.join("\n"))
             }
+            Event::SlicesPlanned { slices, .. } => format!("planned {} slices:\n{}", slices.len(), slice::describe(slices)),
             Event::PullRequestOpened { url } => format!("pull request opened: {url}"),
             Event::RecoveryStarted {
                 command,

@@ -14,10 +14,11 @@ use crate::event::{Control, Event, Expect};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::{Gate, PULL_REQUEST, PhaseKind, Publish};
+use crate::pipeline::{Gate, PULL_REQUEST, PhaseKind, Publish, SLICES};
 use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
+use crate::slice;
 use crate::state::RunState;
 use crate::store::{self, RunStore};
 use crate::workspace::{Setup, Workspace};
@@ -26,6 +27,7 @@ pub const WORKER_ARG: &str = "__worker";
 const CHECK_POLL: Duration = Duration::from_millis(50);
 const OUTPUT_TAIL_LINES: usize = 40;
 const COMPLETION_ATTEMPTS: u32 = 2;
+const SLICES_FILE: &str = "slices.toml";
 
 enum Stop {
     Cancelled,
@@ -149,6 +151,9 @@ impl Worker<'_> {
                     fix,
                     rounds,
                 } => self.review_phase(&brief, fragment, fix, *rounds, &mut artifacts)?,
+                PhaseKind::Slices { prompt: fragment, approve } => {
+                    self.slices_phase(&brief, fragment, *approve && !auto, &mut artifacts)?
+                }
                 PhaseKind::Publish(publish) => self.publish_phase(&brief, publish, &mut artifacts)?,
                 PhaseKind::Ask { .. } if auto => self.note("skipped: this run does not stop for questions")?,
                 PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, &mut artifacts)?,
@@ -265,7 +270,12 @@ impl Worker<'_> {
     }
 
     fn artifact_file(&self, name: &str) -> PathBuf {
-        self.store.artifact_path(self.id, &format!("{name}.md"))
+        let file = if name.contains('.') {
+            name.to_owned()
+        } else {
+            format!("{name}.md")
+        };
+        self.store.artifact_path(self.id, &file)
     }
 
     fn reply(&self, mark: usize, wanted: fn(&Control) -> bool) -> std::result::Result<Control, Stop> {
@@ -299,6 +309,61 @@ impl Worker<'_> {
             RunnerError::Cancelled => Stop::Cancelled,
             RunnerError::Failed(error) => Stop::Failed(error),
         })
+    }
+
+    fn slices_phase(&self, brief: &Brief<'_>, fragment: &str, approve: bool, artifacts: &mut Artifacts) -> std::result::Result<(), Stop> {
+        let mut feedback: Option<String> = None;
+        let mut completions = 0;
+        loop {
+            let written = self
+                .produce(brief, fragment, Some(SLICES_FILE), feedback.as_deref(), artifacts)?
+                .unwrap_or_default();
+            let slices = match slice::parse(&written) {
+                Ok(slices) => slices,
+                Err(problem) if completions == COMPLETION_ATTEMPTS => {
+                    return Err(Stop::Failed(format!(
+                        "{}: the slice list is still not valid: {problem}",
+                        brief.phase
+                    )));
+                }
+                Err(problem) => {
+                    completions += 1;
+                    self.note(&format!("the slice list is not valid: {problem}; sending it back"))?;
+                    feedback = Some(format!(
+                        "The slice list could not be used: {problem}. Write the whole list again in the required format."
+                    ));
+                    continue;
+                }
+            };
+            let listed = slice::describe(&slices);
+            artifacts.insert(SLICES.to_owned(), listed.clone());
+            if approve {
+                let mark = self.store.controls(self.id)?.len();
+                self.emit(Event::ApprovalRequested {
+                    phase: brief.phase.to_owned(),
+                    artifact: SLICES.to_owned(),
+                    content: listed,
+                })?;
+                if let Control::Revise { feedback: text } =
+                    self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))?
+                {
+                    self.emit(Event::RevisionRequested {
+                        phase: brief.phase.to_owned(),
+                        feedback: text.clone(),
+                    })?;
+                    feedback = Some(text);
+                    continue;
+                }
+                self.emit(Event::Approved {
+                    phase: brief.phase.to_owned(),
+                    artifact: SLICES.to_owned(),
+                })?;
+            }
+            return Ok(self.emit(Event::SlicesPlanned {
+                phase: brief.phase.to_owned(),
+                slices,
+            })?);
+        }
     }
 
     fn review_phase(
