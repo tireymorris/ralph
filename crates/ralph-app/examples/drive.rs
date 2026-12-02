@@ -1,0 +1,101 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use iced::{Font, Settings, Size};
+use iced_test::Simulator;
+use ralph_app::app::{App, Message, Tab};
+use ralph_app::view::{WINDOW, theme, view};
+use ralph_core::engine::Engine;
+
+const USAGE: &str = "usage: drive REPO PICTURE.png (look | steps | settings | start PROMPT | setup HINT | approve | revise TEXT | answer A... | note TEXT | stop)";
+
+fn shoot(app: &App, path: &PathBuf) {
+    let _ = std::fs::remove_file(path);
+    let settings = Settings {
+        default_font: Font::with_name("Arial"),
+        ..Settings::default()
+    };
+    let mut ui = Simulator::with_size(settings, Size::new(WINDOW.0, WINDOW.1), view(app));
+    let _ = ui.snapshot(&theme()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let stem = path.with_extension("");
+    ui.snapshot(&theme()).unwrap().matches_image(&stem).unwrap();
+}
+
+fn main() {
+    if let Some(code) = ralph_core::worker::run_if_requested(std::env::args_os()) {
+        std::process::exit(code);
+    }
+    let mut args = std::env::args().skip(1);
+    let (Some(repo), Some(picture), Some(action)) = (args.next(), args.next(), args.next()) else {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    };
+    let rest: Vec<String> = args.collect();
+    let said = rest.join(" ");
+    let mut app = App::new(Engine::open(std::path::absolute(repo).unwrap()));
+    let before = app.waiting().cloned();
+    let mut waits = true;
+    match action.as_str() {
+        "look" => waits = false,
+        "steps" => {
+            app.update(Message::TabSelected(Tab::Steps));
+            waits = false;
+        }
+        "settings" => {
+            app.update(Message::TabSelected(Tab::Repository));
+            waits = false;
+        }
+        "start" => {
+            app.update(Message::PromptChanged(said));
+            app.update(Message::StartPressed);
+        }
+        "setup" => {
+            app.update(Message::SetupHintChanged(said));
+            app.update(Message::SetupPressed);
+        }
+        "approve" => app.update(Message::ApprovePressed),
+        "revise" => {
+            app.update(Message::FeedbackChanged(said));
+            app.update(Message::RevisePressed);
+        }
+        "answer" => {
+            for (index, answer) in rest.into_iter().enumerate() {
+                app.update(Message::AnswerChanged(index, answer));
+            }
+            app.update(Message::AnswersSubmitted);
+        }
+        "note" => {
+            app.update(Message::NoteChanged(said));
+            app.update(Message::NotePressed);
+            waits = false;
+        }
+        "stop" => app.update(Message::CancelPressed),
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+    if let Some(error) = app.error() {
+        println!("error: {error}");
+    }
+    let limit = std::env::var("DRIVE_WAIT").ok().and_then(|secs| secs.parse().ok()).unwrap_or(900);
+    let deadline = Instant::now() + Duration::from_secs(limit);
+    let settled = |app: &App| {
+        let finished = matches!(app.selected_status(), Some("completed" | "failed" | "cancelled"));
+        finished || app.waiting().is_some_and(|waiting| Some(waiting) != before.as_ref())
+    };
+    while waits && app.error().is_none() && !settled(&app) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(300));
+        app.update(Message::Tick);
+    }
+    app.update(Message::Tick);
+    shoot(&app, &PathBuf::from(&picture));
+    println!("status: {:?}", app.selected_status());
+    println!("waiting: {:?}", app.waiting());
+    for entry in app.log().iter().rev().take(25).rev() {
+        println!("  {}", entry.text);
+    }
+}
