@@ -13,6 +13,7 @@ use crate::state::{RunState, RunSummary};
 
 const EVENTS_FILE: &str = "events.ndjson";
 const CONTROL_FILE: &str = "control.ndjson";
+const WORKER_FILE: &str = "worker.lock";
 const ID_ATTEMPTS: u32 = 16;
 
 #[derive(Debug, Clone)]
@@ -94,6 +95,25 @@ impl RunStore {
 
     pub fn send_control(&self, id: &RunId, control: Control) -> Result<()> {
         append_line(&self.existing_run_dir(id)?.join(CONTROL_FILE), &control)
+    }
+
+    pub fn hold(&self, id: &RunId) -> Option<File> {
+        let starting = self.run_dir(id).join(format!("{WORKER_FILE}.{}", std::process::id()));
+        let held = File::create(&starting).ok()?;
+        held.lock().ok()?;
+        fs::rename(&starting, self.run_dir(id).join(WORKER_FILE)).ok().map(|()| held)
+    }
+
+    pub fn release(&self, id: &RunId) {
+        let _ = fs::remove_file(self.run_dir(id).join(WORKER_FILE));
+    }
+
+    pub fn abandoned(&self, id: &RunId) -> bool {
+        File::open(self.run_dir(id).join(WORKER_FILE)).is_ok_and(|held| held.try_lock().is_ok())
+    }
+
+    pub fn has_run(&self, id: &RunId) -> bool {
+        self.run_dir(id).exists()
     }
 
     pub fn controls(&self, id: &RunId) -> Result<Vec<Control>> {

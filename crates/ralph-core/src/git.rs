@@ -55,6 +55,15 @@ pub fn has_commits_since(dir: &Path, base: &str) -> Result<bool> {
     Ok(git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])? != "0")
 }
 
+pub fn commit_only(dir: &Path, paths: &[&str], message: &str) -> Result<()> {
+    let mut add = vec!["add", "--"];
+    add.extend(paths);
+    git(dir, &add)?;
+    let mut commit = vec!["commit", "--quiet", "--only", "-m", message, "--"];
+    commit.extend(paths);
+    git(dir, &commit).map(drop)
+}
+
 pub fn push(dir: &Path, remote: &str, branch: &str) -> Result<()> {
     git(dir, &["push", "--quiet", "--set-upstream", remote, branch]).map(drop)
 }

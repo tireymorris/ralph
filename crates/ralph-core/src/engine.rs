@@ -21,6 +21,7 @@ use crate::workspace::{CONFIG_DIR_ENV, Workspace};
 
 const POLL: Duration = Duration::from_millis(20);
 pub const SETUP_PROMPT: &str = "Set up this repository";
+const ABANDONED: &str = "Ralph stopped unexpectedly while working on this. Follow up to pick it back up.";
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub trait Spawner: Send + Sync {
@@ -193,7 +194,23 @@ impl Engine {
     }
 
     pub fn runs(&self) -> Result<Vec<RunSummary>> {
-        self.store.list()
+        let mut runs = self.store.list()?;
+        for run in &mut runs {
+            if run.state.status.is_terminal() || !self.store.abandoned(&run.id) {
+                continue;
+            }
+            if !self.store.state(&run.id)?.status.is_terminal() {
+                self.store.append(
+                    &run.id,
+                    Event::RunFailed {
+                        error: ABANDONED.to_owned(),
+                    },
+                )?;
+            }
+            self.store.release(&run.id);
+            run.state = self.store.state(&run.id)?;
+        }
+        Ok(runs)
     }
 
     pub fn run(&self, run: &RunId) -> Result<RunSummary> {

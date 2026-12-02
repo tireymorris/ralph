@@ -15,6 +15,9 @@ use crate::flow::{Browser, Page};
 use crate::video;
 
 const POLL: Duration = Duration::from_millis(50);
+const SETTLE: Duration = Duration::from_millis(200);
+const LOADING: Duration = Duration::from_secs(5);
+const SCREENSHOT: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 const WINDOW: (u32, u32) = (1280, 900);
 const FRAME_QUALITY: u32 = 80;
@@ -90,6 +93,20 @@ impl ChromePage {
         match reply.get("error").and_then(|error| error.as_str()) {
             Some(error) => Err(error.to_owned()),
             None => Ok(reply),
+        }
+    }
+}
+
+impl ChromePage {
+    fn settle(&self) {
+        std::thread::sleep(SETTLE);
+        let deadline = Instant::now() + LOADING;
+        while Instant::now() < deadline {
+            let loaded = self.tab.evaluate("document.readyState", false).ok().and_then(|state| state.value);
+            if loaded.as_ref().and_then(|state| state.as_str()) == Some("complete") {
+                return;
+            }
+            std::thread::sleep(POLL);
         }
     }
 }
@@ -189,8 +206,16 @@ impl Page for ChromePage {
     }
 
     fn screenshot(&mut self) -> Result<Vec<u8>, String> {
-        let picture = self.tab.capture_screenshot(CaptureScreenshotFormatOption::Png, None, None, true);
-        picture.map_err(|error| format!("could not take a screenshot: {error}"))
+        self.settle();
+        let (taken, picture) = mpsc::channel();
+        let tab = Arc::clone(&self.tab);
+        std::thread::spawn(move || {
+            let _ = taken.send(tab.capture_screenshot(CaptureScreenshotFormatOption::Png, None, None, true));
+        });
+        match picture.recv_timeout(SCREENSHOT) {
+            Ok(picture) => picture.map_err(|error| format!("could not take a screenshot: {error}")),
+            Err(_) => Err(format!("could not take a screenshot within {}s", SCREENSHOT.as_secs())),
+        }
     }
 
     fn text(&mut self, selector: Option<&str>) -> Result<String, String> {

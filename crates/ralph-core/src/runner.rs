@@ -28,7 +28,7 @@ const CLAUDE_COMMAND: [&str; 6] = [
 const POLL: Duration = Duration::from_millis(100);
 const STDERR_TAIL_LINES: usize = 20;
 const TOOL_SUMMARY_KEYS: [&str; 6] = ["command", "file_path", "path", "pattern", "url", "description"];
-const TOOL_SUMMARY_CHARS: usize = 120;
+const TOOL_SUMMARY_CHARS: usize = 400;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RunnerError {

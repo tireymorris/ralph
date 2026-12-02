@@ -46,6 +46,7 @@ const SETUP: &str = "setup";
 const ENVIRONMENT: &str = "environment";
 const ENVIRONMENT_FILE: &str = "environment.toml";
 const SETUP_ATTEMPTS: u32 = 3;
+const SETUP_COMMIT: &str = "set up ralph";
 const SLICE_NAME_CHARS: usize = 60;
 const KEPT_OUT: [&str; 2] = ["-body", "-questions"];
 
@@ -76,12 +77,16 @@ pub fn run(workspace: &Workspace, id: &RunId, runner: &dyn Runner) -> Result<()>
         runner,
         cancel_seen: Cell::new(false),
     };
+    let alive = worker.store.hold(id);
     let terminal = match worker.execute() {
         Ok(()) => Event::RunCompleted,
         Err(Stop::Cancelled) => Event::RunCancelled,
         Err(Stop::Failed(error)) => Event::RunFailed { error },
     };
-    worker.store.append(id, terminal)
+    let ended = worker.store.append(id, terminal);
+    drop(alive);
+    worker.store.release(id);
+    ended
 }
 
 struct Failure {
@@ -354,13 +359,17 @@ impl Worker<'_> {
             }
             let mut content = vec!["Ralph started your app like this, and it worked:".to_owned(), String::new()];
             content.extend(environment.describe().into_iter().map(|line| match line.split_once(": ") {
-                Some((name, value)) => format!("- **{name}:** `{value}`"),
+                Some((name, value)) => format!("- {name}: `{value}`"),
                 None => format!("- {line}"),
             }));
             if !flows.is_empty() {
                 content.extend([String::new(), "Starter flows, which all passed:".to_owned(), String::new()]);
                 content.extend(flows.iter().map(|flow| format!("- {}", flow.summary())));
             }
+            content.extend([
+                String::new(),
+                "Approve and Ralph saves this in `.ralph/` and commits it, so every change can use it.".to_owned(),
+            ]);
             let mark = self.store.controls(self.id)?.len();
             self.emit(Event::ApprovalRequested {
                 phase: SETUP.to_owned(),
@@ -408,9 +417,19 @@ impl Worker<'_> {
             std::fs::create_dir_all(&saved)?;
             std::fs::copy(flow::flows_dir(&session.workdir).join(&file), saved.join(&file))?;
         }
+        let mut paths = vec![".ralph/config.toml"];
+        if !flows.is_empty() {
+            paths.push(FLOWS_PATH);
+        }
         self.emit(Event::EnvironmentSaved {
             flows: flows.into_iter().map(|flow| flow.name).collect(),
         })?;
+        match git::commit_only(repo, &paths, SETUP_COMMIT) {
+            Ok(()) => self.note(&format!("committed it as \"{SETUP_COMMIT}\", so every change starts with it"))?,
+            Err(error) => self.note(&format!(
+                "could not commit it ({error}); commit .ralph/config.toml and .ralph/flows yourself so changes can use them"
+            ))?,
+        }
         Ok(self.emit(Event::PhaseCompleted { phase: SETUP.to_owned() })?)
     }
 
@@ -733,7 +752,7 @@ impl Worker<'_> {
 
     fn reply(&self, mark: usize, wanted: fn(&Control) -> bool) -> std::result::Result<Control, Stop> {
         loop {
-            if self.cancelled() {
+            if self.cancelled() || !self.store.has_run(self.id) {
                 return Err(Stop::Cancelled);
             }
             if let Some(control) = self.store.controls(self.id)?.into_iter().skip(mark).find(wanted) {
