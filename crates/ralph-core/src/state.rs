@@ -92,7 +92,8 @@ impl RunState {
             | Event::Output { .. }
             | Event::PhaseCompleted { .. }
             | Event::CheckStarted { .. }
-            | Event::CheckFinished { .. } => {}
+            | Event::CheckFinished { .. }
+            | Event::RecoveryStarted { .. } => {}
             Event::PhaseStarted { phase, .. } => self.phase = Some(phase.clone()),
             Event::RunStarted => self.status = Status::Running,
             Event::WorktreeCreated { path, branch } => {

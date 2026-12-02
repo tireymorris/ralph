@@ -35,6 +35,14 @@ pub fn ensure_ready(repo: &Path) -> Result<()> {
     exclude_state(repo)
 }
 
+pub fn snapshot(dir: &Path) -> Result<String> {
+    Ok(format!(
+        "{}\n{}",
+        git(dir, &["rev-parse", "HEAD"])?,
+        git(dir, &["status", "--porcelain"])?
+    ))
+}
+
 pub fn add_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
     let path = path.to_string_lossy();
     git(repo, &["worktree", "add", "--quiet", "-b", branch, &path, "HEAD"]).map(drop)

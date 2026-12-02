@@ -55,7 +55,11 @@ fn a_started_run_streams_runner_output_and_completes() {
         .iter()
         .filter(|e| matches!(e, Event::Output { text } if text == "one" || text == "two"))
         .collect();
-    assert_eq!(output.len(), 4, "the plan and the implementation each print their output");
+    assert_eq!(
+        output.len(),
+        6,
+        "the plan, the tests and the implementation each print their output"
+    );
 }
 
 #[test]

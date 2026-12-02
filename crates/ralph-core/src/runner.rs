@@ -53,6 +53,7 @@ pub struct MockRunner {
     delay: Duration,
     failure: Option<String>,
     touch: Option<String>,
+    touch_when: Vec<(String, String)>,
     artifacts: BTreeMap<String, String>,
     skip_artifacts: bool,
     prompts: Arc<Mutex<Vec<String>>>,
@@ -73,6 +74,11 @@ impl MockRunner {
 
     pub fn touching(mut self, file: impl Into<String>) -> Self {
         self.touch = Some(file.into());
+        self
+    }
+
+    pub fn touching_when(mut self, prompt_contains: impl Into<String>, file: impl Into<String>) -> Self {
+        self.touch_when.push((prompt_contains.into(), file.into()));
         self
     }
 
@@ -101,7 +107,12 @@ impl Runner for MockRunner {
         if let Ok(mut prompts) = self.prompts.lock() {
             prompts.push(prompt.to_owned());
         }
-        if let Some(file) = &self.touch {
+        let matching = self
+            .touch_when
+            .iter()
+            .filter(|(needle, _)| prompt.contains(needle))
+            .map(|(_, file)| file);
+        for file in self.touch.iter().chain(matching) {
             std::fs::write(ctx.workdir.join(file), "touched\n").map_err(|err| RunnerError::Failed(err.to_string()))?;
         }
         if let Some(path) = ctx.artifact.filter(|_| !self.skip_artifacts) {

@@ -149,7 +149,7 @@ fn an_auto_run_asks_nothing_and_approves_its_own_plan() {
             .iter()
             .any(|r| matches!(r.event, Event::QuestionsAsked { .. } | Event::ApprovalRequested { .. }))
     );
-    assert_eq!(runner.prompts().len(), 2);
+    assert_eq!(runner.prompts().len(), 3, "plan, tests and implementation, but no questions");
 }
 
 #[test]

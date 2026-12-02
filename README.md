@@ -45,8 +45,10 @@ Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touc
 
 1. `clarify`: an agent reads the code and writes down questions only a person can answer. The run waits for the answers (it moves on by itself when there are none).
 2. `plan`: an agent writes a plan. The run waits until you approve it or send it back with feedback, as many times as you like.
-3. `implement`: an agent makes the change test-first, following the answers and the approved plan.
-4. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command fails the run with its output.
+3. `tests`: an agent writes the tests for the change and nothing else.
+4. `red`: Ralph runs the test command and requires it to fail, which proves the tests test something. If it passes, the tests go back to the agent. This gate is skipped when the agent found nothing to test and changed nothing.
+5. `implement`: an agent makes the change, following the answers and the approved plan, until the tests pass.
+6. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command goes back to an agent with its output, up to three times; after that the run fails with the output.
 
 `--auto` (or the checkbox in the app) skips the questions and approves the plan.
 
@@ -84,6 +86,21 @@ produces = "plan"               # the agent must write this; later prompts can r
 approve = true                  # wait for approval before going on
 
 [[pipeline]]
+name = "tests"
+kind = "agent"
+prompt = "write-tests"
+
+[[pipeline]]
+name = "red"
+kind = "gate"                   # runs commands from [commands]
+commands = ["test"]
+expect = "fail"                 # default: "pass"
+fix = "tests-must-fail"         # fragment that sends a wrong result back to the agent
+attempts = 3                    # how many times, before the run fails
+when_changed = true             # skip when the phase before changed nothing
+skip_missing = true             # skip commands this repository does not have
+
+[[pipeline]]
 name = "implement"
 kind = "agent"
 prompt = "implement"
@@ -92,6 +109,7 @@ prompt = "implement"
 name = "checks"
 kind = "gate"
 commands = ["format", "lint", "typecheck", "test"]
+fix = "fix"
 ```
 
 Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md` in a repository, or `~/.config/ralph/fragments/<name>.md` for yourself (`RALPH_CONFIG_DIR` moves that directory). A repository fragment beats a user fragment, which beats the built-in of the same name; new names add new fragments. Fragments can `{% include "other" %}` each other and use:
@@ -104,6 +122,7 @@ Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md`
 | `artifact_path` | where this phase must write what it `produces` (or its questions) |
 | `artifacts.<name>` | what earlier phases produced; an `ask` phase stores its questions and answers under its own name |
 | `feedback` | the reviewer's feedback when a plan is sent back |
+| `failure` | in a gate's `fix` fragment: the `command` name, the command line it `run`, and its `output` |
 
 ## Development
 

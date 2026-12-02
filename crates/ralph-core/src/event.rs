@@ -31,7 +31,15 @@ pub enum Event {
         phase: String,
         command: String,
         passed: bool,
+        #[serde(default)]
+        expect: Expect,
         output: String,
+    },
+    RecoveryStarted {
+        phase: String,
+        command: String,
+        attempt: u32,
+        attempts: u32,
     },
     Output {
         text: String,
@@ -65,6 +73,14 @@ pub enum Event {
     RunCancelled,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Expect {
+    #[default]
+    Pass,
+    Fail,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     #[serde(default)]
@@ -92,8 +108,26 @@ impl Event {
             Event::PhaseStarted { phase, kind } => format!("phase {phase} started ({kind})"),
             Event::PhaseCompleted { phase } => format!("phase {phase} completed"),
             Event::CheckStarted { command, run, .. } => format!("check {command}: {run}"),
-            Event::CheckFinished { command, passed: true, .. } => format!("check {command} passed"),
-            Event::CheckFinished { command, output, .. } => format!("check {command} failed\n{output}"),
+            Event::CheckFinished {
+                command,
+                passed,
+                expect,
+                output,
+                ..
+            } => match (passed, expect) {
+                (true, Expect::Pass) => format!("check {command} passed"),
+                (false, Expect::Fail) => format!("check {command} failed, as it should before the change is made"),
+                (true, Expect::Fail) => format!("check {command} passed, but it should fail before the change is made"),
+                (false, Expect::Pass) => format!("check {command} failed\n{output}"),
+            },
+            Event::RecoveryStarted {
+                command,
+                attempt,
+                attempts,
+                ..
+            } => {
+                format!("sending the {command} result back to the agent (attempt {attempt} of {attempts})")
+            }
             Event::Output { text } => text.clone(),
             Event::QuestionsAsked { questions, .. } => {
                 let numbered: Vec<String> = questions.iter().enumerate().map(|(i, q)| format!("{}. {q}", i + 1)).collect();

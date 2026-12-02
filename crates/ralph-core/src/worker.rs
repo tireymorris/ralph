@@ -10,11 +10,11 @@ use serde_json::json;
 
 use crate::config::RepoConfig;
 use crate::error::Result;
-use crate::event::{Control, Event};
+use crate::event::{Control, Event, Expect};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::PhaseKind;
+use crate::pipeline::{Gate, PhaseKind};
 use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
@@ -61,6 +61,13 @@ pub fn run(workspace: &Workspace, id: &RunId, runner: &dyn Runner) -> Result<()>
     worker.store.append(id, terminal)
 }
 
+struct Failure {
+    command: String,
+    run: String,
+    output: String,
+    message: String,
+}
+
 struct Brief<'a> {
     prompt: &'a str,
     profile: &'a Profile,
@@ -90,6 +97,7 @@ impl Worker<'_> {
         })?;
 
         let mut artifacts = Artifacts::new();
+        let mut changed = false;
         for phase in &pipeline.phases {
             if self.cancelled() {
                 return Err(Stop::Cancelled);
@@ -110,10 +118,15 @@ impl Worker<'_> {
                     prompt: fragment,
                     produces,
                     approve,
-                } => self.agent_phase(&brief, fragment, produces.as_deref(), *approve && !auto, &mut artifacts)?,
+                } => {
+                    let before = git::snapshot(&workdir)?;
+                    self.agent_phase(&brief, fragment, produces.as_deref(), *approve && !auto, &mut artifacts)?;
+                    changed = git::snapshot(&workdir)? != before;
+                }
                 PhaseKind::Ask { .. } if auto => self.note("skipped: this run does not stop for questions")?,
                 PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, &mut artifacts)?,
-                PhaseKind::Gate { commands, .. } => self.run_gate(&phase.name, commands, &profile, &workdir)?,
+                PhaseKind::Gate(gate) if gate.when_changed && !changed => self.note("skipped: the phase before changed nothing")?,
+                PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, &artifacts)?,
             }
             self.emit(Event::PhaseCompleted { phase: phase.name.clone() })?;
         }
@@ -203,6 +216,7 @@ impl Worker<'_> {
             "artifact_path": path,
             "artifacts": artifacts,
             "feedback": feedback,
+            "failure": null,
         });
         self.run_agent(&brief.fragments.render(fragment, &context)?, brief.workdir, path.as_deref())?;
         let (Some(name), Some(path)) = (artifact, path) else {
@@ -250,9 +264,41 @@ impl Worker<'_> {
         })
     }
 
-    fn run_gate(&self, phase: &str, commands: &[String], profile: &Profile, workdir: &Path) -> std::result::Result<(), Stop> {
-        for name in commands {
-            let Some(command) = profile.commands.get(name) else { continue };
+    fn gate_phase(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<(), Stop> {
+        let mut attempt = 0;
+        loop {
+            let Some(failure) = self.run_checks(brief, gate)? else {
+                return Ok(());
+            };
+            let Some(fragment) = gate.fix.as_ref().filter(|_| attempt < gate.attempts) else {
+                return Err(Stop::Failed(failure.message));
+            };
+            attempt += 1;
+            self.emit(Event::RecoveryStarted {
+                phase: brief.phase.to_owned(),
+                command: failure.command.clone(),
+                attempt,
+                attempts: gate.attempts,
+            })?;
+            let context = json!({
+                "prompt": brief.prompt,
+                "profile": brief.profile,
+                "phase": brief.phase,
+                "artifact_path": null,
+                "artifacts": artifacts,
+                "feedback": null,
+                "failure": { "command": failure.command, "run": failure.run, "output": failure.output },
+            });
+            self.run_agent(&brief.fragments.render(fragment, &context)?, brief.workdir, None)?;
+        }
+    }
+
+    fn run_checks(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {
+        let phase = brief.phase;
+        for name in &gate.commands {
+            let Some(command) = brief.profile.commands.get(name) else {
+                continue;
+            };
             self.emit(Event::CheckStarted {
                 phase: phase.to_owned(),
                 command: name.clone(),
@@ -261,7 +307,7 @@ impl Worker<'_> {
             let log = self.store.artifact_path(self.id, &format!("check-{phase}-{name}.log"));
             let output = File::create(&log)?;
             let mut shell = Command::new("sh");
-            shell.arg("-c").arg(&command.run).current_dir(workdir);
+            shell.arg("-c").arg(&command.run).current_dir(brief.workdir);
             shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
             process::in_own_group(&mut shell);
             let mut child = shell.spawn()?;
@@ -281,13 +327,23 @@ impl Worker<'_> {
                 phase: phase.to_owned(),
                 command: name.clone(),
                 passed,
+                expect: gate.expect,
                 output: output.clone(),
             })?;
-            if !passed {
-                return Err(Stop::Failed(format!("{phase}: {name} failed ({status})\n{output}")));
+            if passed != (gate.expect == Expect::Pass) {
+                let message = match gate.expect {
+                    Expect::Pass => format!("{phase}: {name} failed ({status})\n{output}"),
+                    Expect::Fail => format!("{phase}: {name} passed but was expected to fail before the change is made\n{output}"),
+                };
+                return Ok(Some(Failure {
+                    command: name.clone(),
+                    run: command.run.clone(),
+                    output,
+                    message,
+                }));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn emit(&self, event: Event) -> Result<()> {

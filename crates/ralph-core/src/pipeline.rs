@@ -4,10 +4,12 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::event::Expect;
 use crate::fragments::Fragments;
 use crate::profile::Profile;
 
 const DEFAULT_CHECKS: [&str; 3] = ["format", "lint", "test"];
+const DEFAULT_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +21,10 @@ pub struct RawPhase {
     pub approve: Option<bool>,
     pub commands: Option<Vec<String>>,
     pub skip_missing: Option<bool>,
+    pub expect: Option<String>,
+    pub fix: Option<String>,
+    pub attempts: Option<u32>,
+    pub when_changed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,10 +46,18 @@ pub enum PhaseKind {
     Ask {
         prompt: String,
     },
-    Gate {
-        commands: Vec<String>,
-        skip_missing: bool,
-    },
+    Gate(Gate),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Gate {
+    pub commands: Vec<String>,
+    pub skip_missing: bool,
+    pub expect: Expect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    pub attempts: u32,
+    pub when_changed: bool,
 }
 
 impl PhaseKind {
@@ -51,7 +65,7 @@ impl PhaseKind {
         match self {
             PhaseKind::Agent { .. } => "agent",
             PhaseKind::Ask { .. } => "ask",
-            PhaseKind::Gate { .. } => "gate",
+            PhaseKind::Gate(_) => "gate",
         }
     }
 }
@@ -144,7 +158,31 @@ impl Pipeline {
                             "phase {name:?}: command {missing:?} is not defined; add it under [commands] or set skip_missing = true"
                         )));
                     }
-                    PhaseKind::Gate { commands, skip_missing }
+                    let expect = match phase.expect.as_deref() {
+                        None | Some("pass") => Expect::Pass,
+                        Some("fail") => Expect::Fail,
+                        Some(other) => {
+                            return Err(invalid(format!(
+                                "phase {name:?}: `expect` is {other:?} but must be \"pass\" or \"fail\""
+                            )));
+                        }
+                    };
+                    if let Some(fix) = phase.fix.as_ref().filter(|fix| !fragments.contains(fix)) {
+                        return Err(invalid(format!("phase {name:?}: there is no fragment named {fix:?}")));
+                    }
+                    if phase.attempts.is_some() && phase.fix.is_none() {
+                        return Err(invalid(format!(
+                            "phase {name:?}: `attempts` needs `fix`, the fragment that sends a failure back to the agent"
+                        )));
+                    }
+                    PhaseKind::Gate(Gate {
+                        commands,
+                        skip_missing,
+                        expect,
+                        attempts: phase.fix.as_ref().map_or(0, |_| phase.attempts.unwrap_or(DEFAULT_ATTEMPTS)),
+                        fix: phase.fix.clone(),
+                        when_changed: phase.when_changed.unwrap_or(false),
+                    })
                 }
                 other => {
                     return Err(invalid(format!(
@@ -174,6 +212,25 @@ impl Pipeline {
                     },
                 ),
                 phase(
+                    "tests",
+                    PhaseKind::Agent {
+                        prompt: "write-tests".into(),
+                        produces: None,
+                        approve: false,
+                    },
+                ),
+                phase(
+                    "red",
+                    PhaseKind::Gate(Gate {
+                        commands: vec!["test".into()],
+                        skip_missing: true,
+                        expect: Expect::Fail,
+                        fix: Some("tests-must-fail".into()),
+                        attempts: DEFAULT_ATTEMPTS,
+                        when_changed: true,
+                    }),
+                ),
+                phase(
                     "implement",
                     PhaseKind::Agent {
                         prompt: "implement".into(),
@@ -183,10 +240,14 @@ impl Pipeline {
                 ),
                 phase(
                     "checks",
-                    PhaseKind::Gate {
+                    PhaseKind::Gate(Gate {
                         commands: DEFAULT_CHECKS.map(str::to_owned).to_vec(),
                         skip_missing: true,
-                    },
+                        expect: Expect::Pass,
+                        fix: Some("fix".into()),
+                        attempts: DEFAULT_ATTEMPTS,
+                        when_changed: false,
+                    }),
                 ),
             ],
         }
@@ -206,7 +267,20 @@ impl Pipeline {
                         format!("agent, prompt fragment {prompt}{writes}{waits}")
                     }
                     PhaseKind::Ask { prompt } => format!("ask, prompt fragment {prompt}, waits for answers"),
-                    PhaseKind::Gate { commands, .. } => format!("gate, runs {}", commands.join(", ")),
+                    PhaseKind::Gate(gate) => {
+                        let expects = if gate.expect == Expect::Fail { ", which must fail" } else { "" };
+                        let fixes = if gate.fix.is_some() {
+                            format!(", sends a wrong result back to the agent up to {} times", gate.attempts)
+                        } else {
+                            String::new()
+                        };
+                        let skips = if gate.when_changed {
+                            ", skipped when the phase before changed nothing"
+                        } else {
+                            ""
+                        };
+                        format!("gate, runs {}{expects}{fixes}{skips}", gate.commands.join(", "))
+                    }
                 };
                 format!("{}: {detail}", phase.name)
             })

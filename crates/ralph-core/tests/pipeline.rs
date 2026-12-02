@@ -55,16 +55,16 @@ fn phases_started(events: &[Event]) -> Vec<&str> {
 }
 
 #[test]
-fn without_config_a_run_clarifies_plans_implements_and_runs_the_repos_checks() {
+fn without_config_a_run_goes_from_questions_to_checked_code() {
     let repo = git_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
 
     let phases: Vec<String> = engine.pipeline().unwrap().phases.iter().map(|p| p.name.clone()).collect();
     let (_, state, events) = run_to_end(&engine, "add a thing");
 
-    assert_eq!(phases, ["clarify", "plan", "implement", "checks"]);
+    assert_eq!(phases, ["clarify", "plan", "tests", "red", "implement", "checks"]);
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
-    assert_eq!(phases_started(&events), ["clarify", "plan", "implement", "checks"]);
+    assert_eq!(phases_started(&events), ["clarify", "plan", "tests", "red", "implement", "checks"]);
 }
 
 #[test]
