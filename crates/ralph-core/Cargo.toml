@@ -17,6 +17,7 @@ testkit = ["dep:tempfile"]
 
 [dev-dependencies]
 ralph-core = { path = ".", features = ["testkit"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::pipeline::RawPhase;
+use crate::runner::OutputFormat;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +18,18 @@ pub struct RepoConfig {
     pub context: ContextConfig,
     #[serde(default)]
     pub pipeline: Vec<RawPhase>,
+    #[serde(default)]
+    pub runner: Option<String>,
+    #[serde(default)]
+    pub runners: BTreeMap<String, RunnerConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerConfig {
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub format: OutputFormat,
 }
 
 #[derive(Debug, Default, Deserialize)]

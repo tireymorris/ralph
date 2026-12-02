@@ -98,7 +98,7 @@ fn an_unknown_run_fails_with_a_clear_error() {
 }
 
 #[test]
-fn an_unsupported_runner_fails_the_run_with_a_reason() {
+fn an_unknown_runner_fails_the_run_with_a_reason() {
     let repo = ralph_core::testkit::git_repo();
     let run = start(repo.path(), &[("RALPH_RUNNER", "nope")], "x");
 
@@ -106,7 +106,7 @@ fn an_unsupported_runner_fails_the_run_with_a_reason() {
     let shown = json(&ralph(repo.path(), &[], &["--json", "run", "show", &run]));
 
     assert_eq!(shown["status"], "failed");
-    assert!(shown["error"].as_str().unwrap().contains("not supported"));
+    assert!(shown["error"].as_str().unwrap().contains("unknown runner"));
 }
 
 #[test]

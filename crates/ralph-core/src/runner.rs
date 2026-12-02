@@ -1,6 +1,31 @@
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::config::RepoConfig;
+use crate::process;
+
+pub const RUNNER_ENV: &str = "RALPH_RUNNER";
+const DEFAULT_RUNNER: &str = "claude";
+const BUILT_IN: [&str; 2] = ["claude", "mock"];
+const CLAUDE_COMMAND: [&str; 6] = [
+    "claude",
+    "--print",
+    "--verbose",
+    "--output-format",
+    "stream-json",
+    "--dangerously-skip-permissions",
+];
+const POLL: Duration = Duration::from_millis(100);
+const STDERR_TAIL_LINES: usize = 20;
+const TOOL_SUMMARY_KEYS: [&str; 6] = ["command", "file_path", "path", "pattern", "url", "description"];
+const TOOL_SUMMARY_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RunnerError {
@@ -12,6 +37,7 @@ pub enum RunnerError {
 
 pub struct RunContext<'a> {
     pub workdir: &'a Path,
+    pub artifact: Option<&'a Path>,
     pub emit: &'a mut dyn FnMut(String),
     pub cancelled: &'a mut dyn FnMut() -> bool,
 }
@@ -81,23 +107,162 @@ impl Runner for MockRunner {
     }
 }
 
-pub fn from_env() -> Result<Box<dyn Runner>, RunnerError> {
-    let name = std::env::var("RALPH_RUNNER").unwrap_or_else(|_| "claude".into());
-    match name.as_str() {
-        "mock" => {
-            let lines = std::env::var("RALPH_MOCK_LINES")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(3usize);
-            let delay = std::env::var("RALPH_MOCK_DELAY_MS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0u64);
-            let runner = MockRunner::with_lines((1..=lines).map(|n| format!("mock output {n}"))).delay(Duration::from_millis(delay));
-            Ok(Box::new(runner))
-        }
-        other => Err(RunnerError::Failed(format!(
-            "runner {other:?} is not supported yet (set RALPH_RUNNER=mock)"
-        ))),
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    ClaudeStreamJson,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcessRunner {
+    command: Vec<String>,
+    format: OutputFormat,
+}
+
+impl ProcessRunner {
+    pub fn new(command: Vec<String>, format: OutputFormat) -> Self {
+        Self { command, format }
     }
+
+    pub fn claude() -> Self {
+        Self::new(CLAUDE_COMMAND.map(String::from).to_vec(), OutputFormat::ClaudeStreamJson)
+    }
+}
+
+impl Runner for ProcessRunner {
+    fn run(&self, prompt: &str, ctx: &mut RunContext<'_>) -> Result<(), RunnerError> {
+        let Some((program, args)) = self.command.split_first() else {
+            return Err(RunnerError::Failed("the runner has an empty command".into()));
+        };
+        let start_failed = |error: std::io::Error| RunnerError::Failed(format!("could not start {program}: {error}"));
+        let mut command = Command::new(program);
+        command.args(args).current_dir(ctx.workdir);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        process::in_own_group(&mut command);
+        let mut child = command.spawn().map_err(start_failed)?;
+
+        let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let prompt = prompt.to_owned();
+        std::thread::spawn(move || {
+            if let Some(mut stdin) = stdin {
+                let _ = stdin.write_all(prompt.as_bytes());
+            }
+        });
+        let errors = std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut stderr) = stderr {
+                let _ = stderr.read_to_string(&mut text);
+            }
+            text
+        });
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Some(stdout) = stdout else { return };
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut reported = None;
+        loop {
+            match lines.recv_timeout(POLL) {
+                Ok(line) => match self.format {
+                    OutputFormat::Text => (ctx.emit)(line),
+                    OutputFormat::ClaudeStreamJson => read_claude_line(&line, ctx.emit, &mut reported),
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if (ctx.cancelled)() {
+                process::stop_group(&mut child);
+                return Err(RunnerError::Cancelled);
+            }
+        }
+
+        let status = child.wait().map_err(start_failed)?;
+        if let Some(message) = reported {
+            return Err(RunnerError::Failed(message));
+        }
+        if status.success() {
+            return Ok(());
+        }
+        let errors = process::tail(&errors.join().unwrap_or_default(), STDERR_TAIL_LINES);
+        Err(RunnerError::Failed(
+            format!("{program} failed ({status})\n{errors}").trim_end().to_owned(),
+        ))
+    }
+}
+
+fn read_claude_line(line: &str, emit: &mut dyn FnMut(String), failure: &mut Option<String>) {
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        if !line.trim().is_empty() {
+            emit(line.to_owned());
+        }
+        return;
+    };
+    match message["type"].as_str() {
+        Some("assistant") => {
+            for block in message["message"]["content"].as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("text") => block["text"]
+                        .as_str()
+                        .into_iter()
+                        .flat_map(str::lines)
+                        .filter(|line| !line.trim().is_empty())
+                        .for_each(|line| emit(line.to_owned())),
+                    Some("tool_use") => emit(describe_tool(block)),
+                    _ => {}
+                }
+            }
+        }
+        Some("result") if message["is_error"].as_bool() == Some(true) || message["subtype"].as_str() != Some("success") => {
+            let text = message["result"]
+                .as_str()
+                .or(message["subtype"].as_str())
+                .unwrap_or("the agent reported an error");
+            *failure = Some(text.to_owned());
+        }
+        _ => {}
+    }
+}
+
+fn describe_tool(block: &Value) -> String {
+    let name = block["name"].as_str().unwrap_or("unknown");
+    let detail = TOOL_SUMMARY_KEYS
+        .iter()
+        .find_map(|key| block["input"][key].as_str())
+        .and_then(|text| text.lines().next())
+        .map(|line| line.chars().take(TOOL_SUMMARY_CHARS).collect::<String>());
+    match detail {
+        Some(detail) => format!("tool: {name} {detail}"),
+        None => format!("tool: {name}"),
+    }
+}
+
+pub fn resolve(name: Option<&str>, config: &RepoConfig) -> Result<Box<dyn Runner>, String> {
+    let name = name.or(config.runner.as_deref()).unwrap_or(DEFAULT_RUNNER);
+    if let Some(custom) = config.runners.get(name) {
+        if custom.command.is_empty() {
+            return Err(format!("runner {name:?} has an empty command"));
+        }
+        return Ok(Box::new(ProcessRunner::new(custom.command.clone(), custom.format)));
+    }
+    match name {
+        "claude" => Ok(Box::new(ProcessRunner::claude())),
+        "mock" => Ok(Box::new(mock_from_env())),
+        _ => {
+            let known: Vec<&str> = config.runners.keys().map(String::as_str).chain(BUILT_IN).collect();
+            Err(format!("unknown runner {name:?} (available: {})", known.join(", ")))
+        }
+    }
+}
+
+fn mock_from_env() -> MockRunner {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default);
+    let lines = number("RALPH_MOCK_LINES", 3);
+    MockRunner::with_lines((1..=lines).map(|n| format!("mock output {n}"))).delay(Duration::from_millis(number("RALPH_MOCK_DELAY_MS", 0)))
 }

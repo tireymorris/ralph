@@ -2,16 +2,18 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::json;
 
+use crate::config::RepoConfig;
 use crate::error::Result;
 use crate::event::{Control, Event};
 use crate::git;
 use crate::id::RunId;
 use crate::pipeline::PhaseKind;
+use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::store::{self, RunStore};
@@ -101,6 +103,7 @@ impl Worker<'_> {
         let mut cancelled = || self.cancelled();
         let mut context = RunContext {
             workdir,
+            artifact: None,
             emit: &mut emit,
             cancelled: &mut cancelled,
         };
@@ -123,20 +126,19 @@ impl Worker<'_> {
             let mut shell = Command::new("sh");
             shell.arg("-c").arg(&command.run).current_dir(workdir);
             shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
-            #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut shell, 0);
+            process::in_own_group(&mut shell);
             let mut child = shell.spawn()?;
             let status = loop {
                 if let Some(status) = child.try_wait()? {
                     break status;
                 }
                 if self.cancelled() {
-                    stop_process_group(&mut child);
+                    process::stop_group(&mut child);
                     return Err(Stop::Cancelled);
                 }
                 std::thread::sleep(CHECK_POLL);
             };
-            let output = tail(&std::fs::read_to_string(&log).unwrap_or_default());
+            let output = process::tail(&std::fs::read_to_string(&log).unwrap_or_default(), OUTPUT_TAIL_LINES);
             let passed = status.success();
             self.emit(Event::CheckFinished {
                 phase: phase.to_owned(),
@@ -169,18 +171,6 @@ impl Worker<'_> {
     }
 }
 
-fn stop_process_group(child: &mut Child) {
-    #[cfg(unix)]
-    let _ = Command::new("kill").args(["-TERM", "--", &format!("-{}", child.id())]).status();
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn tail(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(OUTPUT_TAIL_LINES)..].join("\n")
-}
-
 pub fn run_if_requested(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
     let mut args = args.into_iter().skip(1);
     if args.next()? != WORKER_ARG {
@@ -188,9 +178,12 @@ pub fn run_if_requested(args: impl IntoIterator<Item = OsString>) -> Option<i32>
     }
     let workspace = Workspace::from_env(PathBuf::from(args.next()?));
     let id: RunId = args.next()?.to_str()?.parse().ok()?;
-    let result = match runner::from_env() {
+    let runner = RepoConfig::load(&workspace.repo)
+        .map_err(|error| error.to_string())
+        .and_then(|config| runner::resolve(std::env::var(runner::RUNNER_ENV).ok().as_deref(), &config));
+    let result = match runner {
         Ok(runner) => run(&workspace, &id, runner.as_ref()),
-        Err(error) => RunStore::for_repo(&workspace.repo).append(&id, Event::RunFailed { error: error.to_string() }),
+        Err(error) => RunStore::for_repo(&workspace.repo).append(&id, Event::RunFailed { error }),
     };
     Some(if result.is_ok() { 0 } else { 1 })
 }

@@ -14,7 +14,7 @@ v2 is a ground-up rebuild in Rust. The v1 Go implementation lives on `main`.
 
 Both front ends only send `Command`s to the engine and render its `Event`s, so they stay at feature parity: adding a command without wiring it into both fails the build.
 
-Each run is a detached worker process that appends to `.ralph/runs/<id>/events.ndjson` in the repo. The CLI and the app can watch and control the same run at once, and a run outlives whichever one started it.
+Each run is a detached worker process that appends to `.ralph/state/runs/<id>/events.ndjson` in the repo. The CLI and the app can watch and control the same run at once, and a run outlives whichever one started it.
 
 ## Use
 
@@ -33,7 +33,7 @@ ralph-app [repo]                # desktop app for the same runs and settings
 
 `--repo <path>` picks the repository (default: current directory). `--json` prints machine-readable output.
 
-Only the `mock` runner exists so far: `RALPH_RUNNER=mock` (`RALPH_MOCK_LINES`, `RALPH_MOCK_DELAY_MS`).
+Agent phases run Claude Code by default (`claude --print`, with permission prompts skipped inside the run's worktree). `RALPH_RUNNER` or `runner` in the config picks another: a custom one from `[runners]`, or `mock` for trying things out (`RALPH_MOCK_LINES`, `RALPH_MOCK_DELAY_MS`).
 
 ## How a run works
 
@@ -54,6 +54,11 @@ typecheck = "cargo check"
 
 [context]
 files = ["docs/conventions.md"] # extra files every agent is told to read
+
+runner = "codex"                # default: claude
+
+[runners.codex]                 # any program that reads the prompt on stdin
+command = ["codex", "exec", "-"]
 
 [[pipeline]]                    # replace the default pipeline
 name = "implement"
