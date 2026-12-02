@@ -84,6 +84,12 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
     git(repo, &["worktree", "add", "--quiet", "-b", branch, &path, "HEAD"]).map(drop)
 }
 
+pub fn changed_files(dir: &Path, base: &str, within: &str) -> Result<Vec<PathBuf>> {
+    let tracked = git(dir, &["diff", "--name-only", base, "--", within])?;
+    let untracked = git(dir, &["ls-files", "--others", "--exclude-standard", "--", within])?;
+    Ok(tracked.lines().chain(untracked.lines()).map(PathBuf::from).collect())
+}
+
 pub fn add_detached_worktree(repo: &Path, path: &Path, commit: &str) -> Result<()> {
     let path = path.to_string_lossy();
     git(repo, &["worktree", "add", "--quiet", "--detach", &path, commit]).map(drop)

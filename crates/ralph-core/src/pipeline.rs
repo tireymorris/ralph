@@ -105,6 +105,7 @@ pub enum PhaseKind {
         rounds: u32,
     },
     Verify(Verify),
+    Demo,
     Publish(Publish),
 }
 
@@ -147,6 +148,7 @@ impl PhaseKind {
             PhaseKind::Gate(_) => "gate",
             PhaseKind::Review { .. } => "review",
             PhaseKind::Verify(_) => "verify",
+            PhaseKind::Demo => "demo",
             PhaseKind::Publish(_) => "publish",
         }
     }
@@ -327,6 +329,7 @@ impl Pipeline {
                         approve: phase.approve.unwrap_or(true),
                     })
                 }
+                "demo" => PhaseKind::Demo,
                 "publish" => {
                     let prompt = fragment("a publish")?;
                     if phase.command.as_ref().is_some_and(Vec::is_empty) {
@@ -344,7 +347,7 @@ impl Pipeline {
                 }
                 other => {
                     return Err(invalid(format!(
-                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\", \"verify\" or \"publish\")"
+                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\", \"verify\", \"demo\" or \"publish\")"
                     )));
                 }
             };
@@ -476,6 +479,7 @@ impl Pipeline {
                         approve: true,
                     }),
                 ),
+                phase("demo", PhaseKind::Demo),
                 phase(
                     "publish",
                     PhaseKind::Publish(Publish {
@@ -524,6 +528,7 @@ impl Pipeline {
                             publish.prompt, publish.remote
                         )
                     }
+                    PhaseKind::Demo => "demo, records the flows the run added or changed, and any marked demo = true".to_owned(),
                     PhaseKind::Verify(verify) => {
                         let fixes = if verify.fix.is_some() {
                             format!(", sends a failing step back to the agent up to {} times", verify.attempts)

@@ -78,6 +78,7 @@ fn view(app: &App) -> Element<'_, Message> {
     let slices = app.slice_lines();
     let flow_results = app.flow_result_lines();
     let differences = app.difference_lines();
+    let demo = app.demo_lines();
     let settings = column![
         text(if slices.is_empty() { "" } else { "Slices" }).size(14),
         lines(&slices),
@@ -85,6 +86,8 @@ fn view(app: &App) -> Element<'_, Message> {
         lines(&flow_results),
         text(if differences.is_empty() { "" } else { "Differences" }).size(14),
         lines(&differences),
+        text(if demo.is_empty() { "" } else { "Demo" }).size(14),
+        lines(&demo),
         text("Pipeline").size(14),
         lines(app.pipeline_lines()),
         text(if app.environment_lines().is_empty() { "" } else { "Environment" }).size(14),
@@ -114,16 +117,18 @@ fn view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(8);
         let pane = column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()];
+        let shots = app.gallery();
+        let pane = if shots.is_empty() {
+            pane
+        } else {
+            let gallery = shots.into_iter().fold(row![].spacing(8), |gallery, path| {
+                gallery.push(image(path).height(SCREENSHOT_HEIGHT))
+            });
+            pane.push(scrollable(gallery).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::default())))
+        };
         match app.waiting() {
             Some(Waiting::Answers { questions, .. }) => pane.push(question_form(questions, app.answers())),
-            Some(Waiting::Approval { artifact, .. }) => {
-                let shots = app.prototype_screenshots().iter().filter(|_| artifact == "prototype");
-                let gallery = shots.fold(row![].spacing(8), |gallery, path| {
-                    gallery.push(image(path.clone()).height(SCREENSHOT_HEIGHT))
-                });
-                pane.push(scrollable(gallery).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::default())))
-                    .push(review_form(artifact, app.feedback()))
-            }
+            Some(Waiting::Approval { artifact, .. }) => pane.push(review_form(artifact, app.feedback())),
             None => pane,
         }
     };

@@ -243,6 +243,33 @@ fn differences_from_before_the_change_are_shown_and_accepted_in_the_app() {
 }
 
 #[test]
+fn a_runs_demo_is_listed_with_its_files() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph/flows")).unwrap();
+    std::fs::write(
+        dir.path().join(".ralph/config.toml"),
+        "[[pipeline]]\nname = \"demo\"\nkind = \"demo\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".ralph/flows/tour.toml"),
+        "demo = true\n\n[[step]]\nrun = \"echo hello\"\n",
+    )
+    .unwrap();
+    ralph_core::testkit::git(dir.path(), &["add", "-A"]);
+    ralph_core::testkit::git(dir.path(), &["commit", "-q", "-m", "add a flow"]);
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+
+    start(&mut app);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+
+    assert_eq!(app.demo_lines().len(), 2);
+    assert_eq!(app.demo_lines()[0], "tour");
+    assert!(app.demo_lines()[1].ends_with("transcript.txt"));
+    assert!(app.gallery().is_empty(), "a demo of commands has no pictures");
+}
+
+#[test]
 fn every_engine_capability_has_a_place_in_the_app() {
     for capability in Capability::ALL {
         assert!(!App::surface_for(capability).is_empty());

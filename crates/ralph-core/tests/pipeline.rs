@@ -77,6 +77,7 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
             "review",
             "recheck",
             "verify",
+            "demo",
             "publish"
         ]
     );
@@ -95,6 +96,7 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
             "review",
             "recheck",
             "verify",
+            "demo",
             "publish"
         ]
     );

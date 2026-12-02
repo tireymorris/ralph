@@ -15,6 +15,8 @@ const ACTIONS: &str = "visit, click, fill, wait_for, snapshot, run";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Flow {
     pub name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub demo: bool,
     pub steps: Vec<Step>,
 }
 
@@ -32,6 +34,8 @@ pub enum Step {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFlow {
+    #[serde(default)]
+    demo: bool,
     #[serde(default)]
     step: Vec<RawStep>,
 }
@@ -125,6 +129,7 @@ pub fn parse(name: &str, text: &str) -> std::result::Result<Flow, String> {
     if raw.step.is_empty() {
         return Err("a flow has no steps; add at least one [[step]]".into());
     }
+    let demo = raw.demo;
     let steps = raw
         .step
         .into_iter()
@@ -133,6 +138,7 @@ pub fn parse(name: &str, text: &str) -> std::result::Result<Flow, String> {
         .collect::<std::result::Result<_, _>>()?;
     Ok(Flow {
         name: name.to_owned(),
+        demo,
         steps,
     })
 }

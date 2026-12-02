@@ -72,6 +72,25 @@ pub struct Prototype {
     pub screenshots: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Demo {
+    pub flow: String,
+    pub screenshots: Vec<PathBuf>,
+    pub transcript: Option<PathBuf>,
+    pub video: Option<PathBuf>,
+}
+
+impl Demo {
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.video.iter().chain(&self.transcript).chain(&self.screenshots)
+    }
+
+    pub fn describe(&self) -> String {
+        let files: Vec<String> = self.files().map(|path| format!("  {}", path.display())).collect();
+        format!("demo of {}:\n{}", self.flow, files.join("\n"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FlowState {
     pub flow: String,
@@ -127,6 +146,7 @@ pub struct RunState {
     pub slices: Vec<SliceState>,
     pub flows: Vec<FlowState>,
     pub differences: Vec<Sorted>,
+    pub demos: Vec<Demo>,
     pub event_count: u64,
 }
 
@@ -153,6 +173,7 @@ impl RunState {
                         slices: Vec::new(),
                         flows: Vec::new(),
                         differences: Vec::new(),
+                        demos: Vec::new(),
                         event_count: 1,
                     });
                 }
@@ -190,6 +211,10 @@ impl RunState {
                     dir: dir.clone(),
                     failure: failure.clone(),
                 });
+            }
+            Event::DemoRecorded { demo, .. } => {
+                self.demos.retain(|known| known.flow != demo.flow);
+                self.demos.push(demo.clone());
             }
             Event::DifferencesFound { differences, .. } => self.differences = differences.clone(),
             Event::DifferencesAccepted { ids, .. } => {

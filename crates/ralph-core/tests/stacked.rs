@@ -74,7 +74,7 @@ fn each_slice_is_built_in_turn_on_its_own_branch_stacked_on_the_one_before() {
     expected.extend(per_slice);
     expected.extend(["slice 1 completed", "slice 2 started"]);
     expected.extend(per_slice);
-    expected.extend(["slice 2 completed", "verify", "publish"]);
+    expected.extend(["slice 2 completed", "verify", "demo", "publish"]);
     assert_eq!(timeline(&engine, &run), expected);
 
     let (first, second) = (format!("ralph/{run}-1-show-the-total"), format!("ralph/{run}-2-apply-a-discount"));

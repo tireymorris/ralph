@@ -128,6 +128,8 @@ enum RunAction {
     Flows { run: RunId },
     /// Show what a run's change makes the flows show differently from before
     Differences { run: RunId },
+    /// Show a run's demo: the recorded video, screenshots and transcripts
+    Demo { run: RunId },
     /// Stream a run's events until it finishes (exit 0), fails (1) or waits for a reply (2)
     Watch { run: RunId },
 }
@@ -153,6 +155,7 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::ListFlows => ["flow", "list"],
         Capability::ShowFlowResults => ["run", "flows"],
         Capability::ShowDifferences => ["run", "differences"],
+        Capability::ShowDemo => ["run", "demo"],
     }
 }
 
@@ -311,6 +314,14 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
                 lines.push("this run has found no differences from before the change".to_owned());
             }
             print(cli, &differences, lines)?;
+        }
+        RunAction::Demo { run } => {
+            let demos = engine.run(run)?.state.demos;
+            let mut lines: Vec<String> = demos.iter().map(|demo| demo.describe()).collect();
+            if lines.is_empty() {
+                lines.push("this run has recorded no demo".to_owned());
+            }
+            print(cli, &demos, lines)?;
         }
         RunAction::Watch { run } => return watch(cli, &engine, run),
     }

@@ -57,6 +57,7 @@ pub struct MockRunner {
     touch: Option<String>,
     touch_when: Vec<(String, String)>,
     remove_when: Vec<(String, String)>,
+    files: Vec<(String, String)>,
     commit: bool,
     drawings: Vec<String>,
     turns: BTreeMap<String, Vec<String>>,
@@ -91,6 +92,11 @@ impl MockRunner {
 
     pub fn removing_when(mut self, prompt_contains: impl Into<String>, file: impl Into<String>) -> Self {
         self.remove_when.push((prompt_contains.into(), file.into()));
+        self
+    }
+
+    pub fn writing_file(mut self, file: impl Into<String>, text: impl Into<String>) -> Self {
+        self.files.push((file.into(), text.into()));
         self
     }
 
@@ -155,6 +161,9 @@ impl Runner for MockRunner {
             .map(|(_, file)| file);
         for file in self.touch.iter().chain(matching) {
             std::fs::write(ctx.workdir.join(file), "touched\n").map_err(|err| RunnerError::Failed(err.to_string()))?;
+        }
+        for (file, text) in &self.files {
+            std::fs::write(ctx.workdir.join(file), text).map_err(|err| RunnerError::Failed(err.to_string()))?;
         }
         for (_, file) in self.remove_when.iter().filter(|(needle, _)| prompt.contains(needle)) {
             let _ = std::fs::remove_file(ctx.workdir.join(file));

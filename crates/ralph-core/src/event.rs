@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::compare::Sorted;
 use crate::flow::StepFailure;
 use crate::slice::{self, Slice};
+use crate::state::Demo;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -77,6 +78,12 @@ pub enum Event {
         target: String,
         snapshots: Vec<String>,
         dir: PathBuf,
+        failure: Option<StepFailure>,
+    },
+    DemoRecorded {
+        phase: String,
+        #[serde(flatten)]
+        demo: Demo,
         failure: Option<StepFailure>,
     },
     DifferencesFound {
@@ -201,6 +208,18 @@ impl Event {
                 "flow {flow} failed on the {target} at step {}, {}:\n{}",
                 failure.step, failure.description, failure.message
             ),
+            Event::DemoRecorded { demo, failure, .. } => {
+                let stopped = failure
+                    .as_ref()
+                    .map(|failure| {
+                        format!(
+                            "demo of {} stopped at step {}, {}: {}\n",
+                            demo.flow, failure.step, failure.description, failure.message
+                        )
+                    })
+                    .unwrap_or_default();
+                format!("{stopped}{}", demo.describe())
+            }
             Event::DifferencesFound { differences, .. } if differences.is_empty() => {
                 "no differences between before and after the change".to_owned()
             }

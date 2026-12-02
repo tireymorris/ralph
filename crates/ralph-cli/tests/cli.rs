@@ -277,6 +277,34 @@ fn differences_from_before_the_change_are_shown_and_accepted_by_approving() {
     assert_eq!((code, shown[0]["accepted"].as_bool()), (Some(0), Some(true)));
 }
 
+#[test]
+fn a_runs_demo_is_shown_as_json_and_as_text() {
+    let repo = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
+    std::fs::write(
+        repo.path().join(".ralph/config.toml"),
+        "[[pipeline]]\nname = \"demo\"\nkind = \"demo\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join(".ralph/flows/tour.toml"),
+        "demo = true\n\n[[step]]\nrun = \"echo hello\"\n",
+    )
+    .unwrap();
+    ralph_core::testkit::git(repo.path(), &["add", "-A"]);
+    ralph_core::testkit::git(repo.path(), &["commit", "-q", "-m", "add a flow"]);
+    let run = start(repo.path(), &[], "add a thing");
+    watch(repo.path(), &run);
+
+    let shown = json(&ralph(repo.path(), &[], &["--json", "run", "demo", &run]));
+    let text = ralph(repo.path(), &[], &["run", "demo", &run]);
+
+    assert_eq!(shown[0]["flow"], "tour");
+    assert!(shown[0]["transcript"].as_str().unwrap().ends_with("demo/tour/transcript.txt"));
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("demo of tour:") && text.contains("transcript.txt"), "{text}");
+}
+
 fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
     let watched = ralph(repo, &[], &["--json", "run", "watch", run]);
     (watched.status.code(), json_lines(&watched).pop().unwrap())

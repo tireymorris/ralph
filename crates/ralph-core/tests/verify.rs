@@ -201,7 +201,7 @@ fn the_default_pipeline_verifies_before_publishing() {
     let names: Vec<&str> = pipeline.phases.iter().map(|phase| phase.name.as_str()).collect();
     let verify = names.iter().position(|name| *name == "verify").unwrap();
 
-    assert_eq!(names[verify + 1], "publish");
+    assert_eq!(names[verify + 1], "demo");
     assert!(matches!(&pipeline.phases[verify].kind, PhaseKind::Verify(verify) if verify.fix.as_deref() == Some("fix-flow")));
     assert!(pipeline.describe()[verify].contains("replays the flows in .ralph/flows against the change"));
 }

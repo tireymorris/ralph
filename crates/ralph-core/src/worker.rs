@@ -23,7 +23,7 @@ use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
-use crate::state::RunState;
+use crate::state::{Demo, RunState};
 use crate::store::{self, RunStore};
 use crate::workspace::{Setup, Workspace};
 
@@ -35,6 +35,8 @@ const SLICES_FILE: &str = "slices.toml";
 const SLICE_PAUSE: &str = "slice";
 const CHANGE: &str = "change";
 const BASE: &str = "base";
+const DEMO: &str = "demo";
+const FLOWS_PATH: &str = ".ralph/flows";
 const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
 const ACCEPTED_FILE: &str = "accepted.json";
@@ -361,6 +363,7 @@ impl Worker<'_> {
             PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, artifacts)?,
             PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
             PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, artifacts)?,
+            PhaseKind::Demo => self.demo_phase(&brief, session.environment.as_ref())?,
             PhaseKind::Verify(verify) => {
                 let checks = Checks {
                     environment: session.environment.as_ref(),
@@ -1097,6 +1100,47 @@ impl Worker<'_> {
             }
         }
         Ok(replayed)
+    }
+
+    fn demo_phase(&self, brief: &Brief<'_>, environment: Option<&EnvConfig>) -> std::result::Result<(), Stop> {
+        let changed = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?;
+        let is_changed = |flow: &Flow| {
+            changed
+                .iter()
+                .any(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy() == flow.name))
+        };
+        let mut flows = flow::load_all(brief.workdir)?;
+        flows.retain(|flow| flow.demo || is_changed(flow));
+        if flows.is_empty() {
+            return self.note("skipped: the run added or changed no flows, and none is marked demo = true");
+        }
+        let running = match environment {
+            Some(config) => Some(self.start_environment(config, CHANGE, brief.workdir)?),
+            None => None,
+        };
+        let target = flow::Target {
+            url: running.as_ref().and_then(|running| running.url.as_deref()),
+            dir: brief.workdir,
+            vars: running.as_ref().map(environment::Running::vars).unwrap_or_default(),
+        };
+        for flow in &flows {
+            if self.cancelled() {
+                return Err(Stop::Cancelled);
+            }
+            let dir = self.store.artifact_path(self.id, DEMO).join(&flow.name);
+            let recording = flow::record(flow, &target, &chrome::Installed, &dir);
+            self.emit(Event::DemoRecorded {
+                phase: brief.phase.to_owned(),
+                demo: Demo {
+                    flow: flow.name.clone(),
+                    screenshots: recording.screenshots,
+                    transcript: recording.transcript,
+                    video: None,
+                },
+                failure: recording.replay.failure,
+            })?;
+        }
+        Ok(())
     }
 
     fn start_environment(&self, config: &EnvConfig, name: &str, dir: &Path) -> std::result::Result<environment::Running, Stop> {

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use ralph_core::command::{Capability, Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
-use ralph_core::state::{RunSummary, Waiting};
+use ralph_core::state::{Demo, RunSummary, Waiting};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -98,6 +98,7 @@ impl App {
             Capability::ListFlows => "flow list",
             Capability::ShowFlowResults => "flow results",
             Capability::ShowDifferences => "difference list",
+            Capability::ShowDemo => "demo gallery",
         }
     }
 
@@ -256,6 +257,23 @@ impl App {
     pub fn difference_lines(&self) -> Vec<String> {
         let differences = self.selected_run().map(|run| run.state.differences.as_slice()).unwrap_or_default();
         differences.iter().map(|sorted| sorted.describe()).collect()
+    }
+
+    pub fn demo_lines(&self) -> Vec<String> {
+        let demos = self.selected_run().map(|run| run.state.demos.as_slice()).unwrap_or_default();
+        let files = |demo: &Demo| demo.files().map(|path| format!("  {}", path.display())).collect::<Vec<_>>();
+        demos
+            .iter()
+            .flat_map(|demo| std::iter::once(demo.flow.clone()).chain(files(demo)))
+            .collect()
+    }
+
+    pub fn gallery(&self) -> Vec<PathBuf> {
+        if matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "prototype") {
+            return self.prototype_screenshots().to_vec();
+        }
+        let demos = self.selected_run().map(|run| run.state.demos.as_slice()).unwrap_or_default();
+        demos.iter().flat_map(|demo| demo.screenshots.iter().cloned()).collect()
     }
 
     pub fn prototype_screenshots(&self) -> &[PathBuf] {
