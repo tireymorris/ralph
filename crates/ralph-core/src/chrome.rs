@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use headless_chrome::browser::default_executable;
+use headless_chrome::protocol::cdp::Page::CaptureScreenshotFormatOption;
 use headless_chrome::{Browser as Process, LaunchOptions, Tab};
 
 use crate::flow::{Browser, Page};
@@ -103,6 +104,11 @@ impl Page for ChromePage {
             }
             std::thread::sleep(POLL);
         }
+    }
+
+    fn screenshot(&mut self) -> Result<Vec<u8>, String> {
+        let picture = self.tab.capture_screenshot(CaptureScreenshotFormatOption::Png, None, None, true);
+        picture.map_err(|error| format!("could not take a screenshot: {error}"))
     }
 
     fn text(&mut self, selector: Option<&str>) -> Result<String, String> {

@@ -56,6 +56,7 @@ pub trait Page {
     fn fill(&mut self, target: &str, value: &str) -> std::result::Result<(), String>;
     fn wait_for(&mut self, target: &str, timeout: Duration) -> std::result::Result<(), String>;
     fn text(&mut self, selector: Option<&str>) -> std::result::Result<String, String>;
+    fn screenshot(&mut self) -> std::result::Result<Vec<u8>, String>;
 }
 
 pub trait Browser {
@@ -86,6 +87,13 @@ pub struct Replay {
     pub flow: String,
     pub snapshots: Vec<Snapshot>,
     pub failure: Option<StepFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recording {
+    pub replay: Replay,
+    pub screenshots: Vec<PathBuf>,
+    pub transcript: Option<PathBuf>,
 }
 
 pub fn flows_dir(repo: &Path) -> PathBuf {
@@ -202,6 +210,17 @@ impl Flow {
 }
 
 impl Step {
+    fn action(&self) -> &'static str {
+        match self {
+            Step::Visit { .. } => "visit",
+            Step::Click { .. } => "click",
+            Step::Fill { .. } => "fill",
+            Step::WaitFor { .. } => "wait-for",
+            Step::Snapshot { .. } => "snapshot",
+            Step::Run { .. } => "run",
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Step::Visit { path } => format!("visit {path}"),
@@ -223,21 +242,40 @@ impl Step {
 }
 
 pub fn replay(flow: &Flow, target: &Target<'_>, browser: &dyn Browser) -> Replay {
-    replay_steps(flow, target, browser, true)
+    replay_steps(flow, target, browser, true, None).replay
 }
 
 pub fn replay_past_failures(flow: &Flow, target: &Target<'_>, browser: &dyn Browser) -> Replay {
-    replay_steps(flow, target, browser, false)
+    replay_steps(flow, target, browser, false, None).replay
 }
 
-fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at_failure: bool) -> Replay {
+pub fn record(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, dir: &Path) -> Recording {
+    replay_steps(flow, target, browser, true, Some(dir))
+}
+
+fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at_failure: bool, record: Option<&Path>) -> Recording {
     let mut page: Option<Box<dyn Page>> = None;
     let mut snapshots = Vec::new();
+    let mut screenshots = Vec::new();
+    let mut transcript = String::new();
+    let _ = record.map(fs::create_dir_all);
     let mut failures = flow.steps.iter().enumerate().filter_map(|(index, step)| {
         let outcome = match step {
-            Step::Run { command, snapshot } => run(command, target).map(|output| snapshot.clone().map(|name| (name, output))),
+            Step::Run { command, snapshot } => {
+                let ran = run(command, target);
+                let printed = ran.as_ref().map_or_else(String::as_str, String::as_str).trim_end();
+                transcript.push_str(&format!("$ {command}\n{printed}\n"));
+                ran.map(|output| snapshot.clone().map(|name| (name, output)))
+            }
             _ => on_page(step, target, browser, &mut page),
         };
+        let pictured = !matches!(step, Step::Run { .. } | Step::Snapshot { .. });
+        if let (Some(dir), Some(page), true) = (record, page.as_mut(), pictured) {
+            let path = dir.join(format!("{:02}-{}.png", index + 1, step.action()));
+            if page.screenshot().is_ok_and(|picture| fs::write(&path, picture).is_ok()) {
+                screenshots.push(path);
+            }
+        }
         match outcome {
             Ok(snapshot) => {
                 snapshots.extend(snapshot.map(|(name, text)| Snapshot { name, text }));
@@ -255,10 +293,18 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
     } else {
         failures.collect::<Vec<_>>().into_iter().next()
     };
-    Replay {
-        flow: flow.name.clone(),
-        snapshots,
-        failure,
+    let transcript = record.filter(|_| !transcript.is_empty()).and_then(|dir| {
+        let path = dir.join("transcript.txt");
+        fs::write(&path, &transcript).ok().map(|()| path)
+    });
+    Recording {
+        replay: Replay {
+            flow: flow.name.clone(),
+            snapshots,
+            failure,
+        },
+        screenshots,
+        transcript,
     }
 }
 

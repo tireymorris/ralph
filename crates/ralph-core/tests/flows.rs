@@ -86,6 +86,10 @@ impl Page for FakePage {
     fn text(&mut self, selector: Option<&str>) -> Result<String, String> {
         Ok(format!("text of {}", selector.unwrap_or("the page")))
     }
+
+    fn screenshot(&mut self) -> Result<Vec<u8>, String> {
+        Ok(format!("picture after {} calls", self.calls.borrow().len()).into_bytes())
+    }
 }
 
 fn target(dir: &Path) -> Target<'_> {
@@ -182,6 +186,38 @@ fn a_tolerant_replay_keeps_going_after_a_failed_step_and_reports_the_first_failu
     assert_eq!(replay.failure.unwrap().step, 3);
     assert_eq!(replay.snapshots.len(), 1);
     assert_eq!(browser.calls.borrow().len(), 4);
+}
+
+#[test]
+fn recording_a_flow_saves_a_picture_after_every_step_that_changes_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let shots = dir.path().join("demo");
+
+    let recording = flow::record(&flow(TODOS), &target(dir.path()), &FakeBrowser::default(), &shots);
+
+    assert_eq!(recording.replay.failure, None);
+    let names: Vec<String> = recording
+        .screenshots
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["01-visit.png", "02-fill.png", "03-click.png", "04-wait-for.png"]);
+    assert_eq!(fs::read_to_string(&recording.screenshots[2]).unwrap(), "picture after 3 calls");
+    assert_eq!(recording.transcript, None);
+}
+
+#[test]
+fn recording_a_flow_of_commands_saves_what_each_one_printed() {
+    let dir = tempfile::tempdir().unwrap();
+    let flow = flow("[[step]]\nrun = \"echo hello\"\n\n[[step]]\nrun = \"echo 'not found' >&2; exit 2\"\n");
+
+    let recording = flow::record(&flow, &target(dir.path()), &FakeBrowser::default(), &dir.path().join("demo"));
+
+    let transcript = fs::read_to_string(recording.transcript.unwrap()).unwrap();
+    assert!(transcript.starts_with("$ echo hello\nhello\n"), "{transcript}");
+    assert!(transcript.contains("not found"), "{transcript}");
+    assert!(recording.screenshots.is_empty());
+    assert_eq!(recording.replay.failure.unwrap().step, 2);
 }
 
 #[test]

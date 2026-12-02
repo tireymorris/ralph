@@ -100,9 +100,11 @@ fn a_step_that_finds_nothing_says_what_it_looked_for() {
     let mut page = chrome.open().unwrap();
     page.visit(&url).unwrap();
 
+    let picture = page.screenshot().unwrap();
     let click = page.click("Delete everything").unwrap_err();
     let wait = page.wait_for("#missing", Duration::from_millis(300)).unwrap_err();
 
+    assert!(picture.starts_with(b"\x89PNG"));
     assert!(click.contains("Delete everything"), "{click}");
     assert!(wait.contains("#missing") && wait.contains("0.3s"), "{wait}");
 }
