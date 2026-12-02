@@ -214,3 +214,18 @@ fn a_person_watching_a_waiting_run_is_told_how_to_reply() {
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("is not waiting for approval"));
 }
+
+#[test]
+fn answers_and_feedback_may_start_with_a_dash() {
+    let repo = ralph_core::testkit::git_repo();
+    let questions = [("RALPH_MOCK_QUESTIONS", "- How is a negative total shown?\n")];
+    let run = start_with(repo.path(), &questions, &["--json", "run", "start", "add a thing"]);
+    watch(repo.path(), &run);
+
+    let answered = ralph(repo.path(), &[], &["run", "answer", &run, "-$5.00"]);
+    watch(repo.path(), &run);
+    let revised = ralph(repo.path(), &[], &["run", "revise", &run, "- drop the second step"]);
+
+    assert!(answered.status.success(), "{answered:?}");
+    assert!(revised.status.success(), "{revised:?}");
+}

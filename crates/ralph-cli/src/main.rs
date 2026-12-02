@@ -82,13 +82,17 @@ enum RunAction {
     /// Answer the questions a run is waiting on, one answer per question, in order
     Answer {
         run: RunId,
-        #[arg(required = true)]
+        #[arg(required = true, allow_hyphen_values = true)]
         answers: Vec<String>,
     },
     /// Approve what a run is waiting to have reviewed
     Approve { run: RunId },
     /// Send what a run is waiting to have reviewed back with feedback
-    Revise { run: RunId, feedback: String },
+    Revise {
+        run: RunId,
+        #[arg(allow_hyphen_values = true)]
+        feedback: String,
+    },
     /// List runs, newest first
     List,
     /// Show one run's state
