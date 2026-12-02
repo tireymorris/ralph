@@ -238,7 +238,7 @@ fn a_runs_flow_results_are_shown_as_json_and_as_text() {
     );
     assert_eq!(shown[0]["snapshots"][0], "said");
     let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text.contains("hello on the change: passed, 1 snapshot in "), "{text}");
+    assert!(text.contains("hello (on the change)\n   passed, 1 snapshot\n   /"), "{text}");
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn differences_from_before_the_change_are_shown_and_accepted_by_approving() {
     );
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(
-        text.contains("history/commits (changed), not sorted") && text.contains("+++ after"),
+        text.contains("history/commits (changed) [not sorted]\n--- before\n+++ after"),
         "{text}"
     );
 
@@ -302,7 +302,7 @@ fn a_runs_demo_is_shown_as_json_and_as_text() {
     assert_eq!(shown[0]["flow"], "tour");
     assert!(shown[0]["transcript"].as_str().unwrap().ends_with("demo/tour/transcript.txt"));
     let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text.contains("demo of tour:") && text.contains("transcript.txt"), "{text}");
+    assert!(text.starts_with("tour\n   /") && text.contains("transcript.txt"), "{text}");
 }
 
 fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
@@ -403,8 +403,11 @@ fn a_run_can_pause_after_each_slice() {
     let listed = String::from_utf8_lossy(&ralph(repo.path(), &[], &["run", "slices", &run]).stdout).into_owned();
 
     assert_eq!((code, last["artifact"].as_str()), (Some(2), Some("slice 1, One")));
-    assert!(listed.contains(&format!("1. One [building on ralph/{run}-1-one]")), "{listed}");
-    assert!(listed.contains("2. Two [pending]"), "{listed}");
+    assert!(
+        listed.contains(&format!("1. One (building on ralph/{run}-1-one)\n   First.\n   - a")),
+        "{listed}"
+    );
+    assert!(listed.contains("2. Two (pending)"), "{listed}");
 
     ralph(repo.path(), &[], &["run", "approve", &run]);
     let (code, _) = watch(repo.path(), &run);

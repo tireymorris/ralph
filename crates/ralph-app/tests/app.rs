@@ -3,7 +3,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ralph_app::app::{App, Message, Step, Tab, Tone};
+use iced::{Settings, Size};
+use iced_test::Simulator;
+use iced_test::selector::Candidate;
+use ralph_app::app::{App, Message, Section, Step, Tab, Tone};
+use ralph_app::view::{WINDOW, view};
 use ralph_core::command::Capability;
 use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::runner::MockRunner;
@@ -22,6 +26,29 @@ fn interactive_app(dir: &tempfile::TempDir, runner: MockRunner) -> App {
 fn start(app: &mut App) {
     app.update(Message::PromptChanged("add a thing".into()));
     app.update(Message::StartPressed);
+}
+
+fn shown(app: &App) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut ui = Simulator::with_size(Settings::default(), Size::new(WINDOW.0, WINDOW.1), view(app));
+    let _ = ui.find(|candidate: Candidate<'_>| {
+        match candidate {
+            Candidate::Text { content, .. } => texts.push(content.to_owned()),
+            Candidate::TextInput { state, .. } => texts.push(state.text().to_owned()),
+            _ => {}
+        }
+        None::<()>
+    });
+    texts
+}
+
+fn shows(app: &App, text: &str) -> bool {
+    shown(app).iter().any(|shown| shown == text)
+}
+
+fn section(app: &App, title: &str) -> Section {
+    let found = app.sections().into_iter().find(|section| section.title == title);
+    found.unwrap_or_else(|| panic!("no {title} section"))
 }
 
 fn waiting_for_approval(app: &App) -> bool {
@@ -49,12 +76,10 @@ fn starting_a_run_shows_its_output_and_final_status() {
     assert_eq!(app.prompt(), "");
     assert_eq!(app.run_rows().len(), 1);
     assert_eq!(app.run_rows()[0].prompt, "add a thing");
-    assert!(
-        app.timeline().iter().any(|line| line == "hello from the runner"),
-        "{:?}",
-        app.timeline()
-    );
-    assert_eq!(app.timeline().last().map(String::as_str), Some("completed"));
+    let shown = shown(&app);
+    assert!(shown.contains(&"hello from the runner".to_owned()), "{shown:?}");
+    assert_eq!(app.log().last().map(|entry| entry.text.as_str()), Some("completed"));
+    assert!(shown.contains(&"completed".to_owned()) && shown.contains(&"Completed".to_owned()));
     assert!(!app.can_cancel());
 }
 
@@ -70,7 +95,7 @@ fn cancelling_the_selected_run_stops_it() {
     app.update(Message::CancelPressed);
     tick_until(&mut app, |app| app.selected_status() == Some("cancelled"));
 
-    assert_eq!(app.timeline().last().map(String::as_str), Some("cancelled"));
+    assert!(shows(&app, "cancelled") && shows(&app, "Cancelled"));
 }
 
 #[test]
@@ -88,7 +113,7 @@ fn a_blank_prompt_shows_an_error_and_starts_nothing() {
 }
 
 #[test]
-fn selecting_another_run_shows_that_runs_timeline() {
+fn selecting_another_run_shows_that_run() {
     let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
     for prompt in ["first", "second"] {
@@ -101,7 +126,8 @@ fn selecting_another_run_shows_that_runs_timeline() {
 
     app.update(Message::RunSelected(first));
 
-    assert_eq!(app.timeline().first().map(String::as_str), Some("created: first"));
+    assert_eq!(app.selected_state().map(|state| state.prompt.as_str()), Some("first"));
+    assert_eq!(app.log().last().map(|entry| entry.text.as_str()), Some("completed"));
 }
 
 #[test]
@@ -212,8 +238,14 @@ fn a_runs_flow_results_are_shown() {
     start(&mut app);
     tick_until(&mut app, |app| app.selected_status() == Some("failed"));
 
-    assert_eq!(app.flow_result_lines().len(), 1);
-    assert!(app.flow_result_lines()[0].starts_with("hello on the change: failed at step 1, run exit 3"));
+    let flows = section(&app, "Flow results");
+    assert_eq!(flows.rows.len(), 1);
+    assert!(
+        flows.rows[0]
+            .text()
+            .starts_with("hello (on the change)\n   failed at step 1, run exit 3")
+    );
+    assert!(shows(&app, "FLOW RESULTS") && shows(&app, &flows.rows[0].detail));
 }
 
 #[test]
@@ -233,13 +265,15 @@ fn differences_from_before_the_change_are_shown_and_accepted_in_the_app() {
     start(&mut app);
     tick_until(&mut app, waiting_for_approval);
 
-    assert_eq!(app.difference_lines(), ["files/listing (changed), not sorted"]);
+    assert!(section(&app, "Differences").text()[0].starts_with("files/listing (changed) [not sorted]\n"));
+    assert!(shows(&app, "files/listing") && shows(&app, "not sorted") && shows(&app, "+extra.txt"));
     assert!(matches!(app.waiting(), Some(Waiting::Approval { content, .. }) if content.contains("+extra.txt")));
 
     app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
 
-    assert_eq!(app.difference_lines(), ["files/listing (changed), accepted"]);
+    assert!(section(&app, "Differences").text()[0].starts_with("files/listing (changed) [accepted]\n"));
+    assert!(shows(&app, "accepted") && !shows(&app, "not sorted"));
 }
 
 #[test]
@@ -263,9 +297,10 @@ fn a_runs_demo_is_listed_with_its_files() {
     start(&mut app);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
 
-    assert_eq!(app.demo_lines().len(), 2);
-    assert_eq!(app.demo_lines()[0], "tour");
-    assert!(app.demo_lines()[1].ends_with("transcript.txt"));
+    let demo = section(&app, "Demo");
+    assert_eq!((demo.rows[0].title.as_str(), demo.rows[0].links.len()), ("tour", 1));
+    assert!(demo.rows[0].links[0].target.ends_with("transcript.txt"));
+    assert!(shows(&app, "tour") && shows(&app, "transcript.txt"));
     assert!(app.gallery().is_empty(), "a demo of commands has no pictures");
 }
 
@@ -320,13 +355,6 @@ fn the_repository_settings_have_their_own_tab() {
 }
 
 #[test]
-fn every_engine_capability_has_a_place_in_the_app() {
-    for capability in Capability::ALL {
-        assert!(!App::surface_for(capability).is_empty());
-    }
-}
-
-#[test]
 fn questions_are_answered_in_the_app_before_the_design_is_written() {
     let dir = ralph_core::testkit::git_repo();
     let runner = MockRunner::with_lines(["x"]).writing("clarify-questions", "- Which database?\n- Behind a flag?\n");
@@ -352,7 +380,8 @@ fn a_design_can_be_sent_back_and_then_approved_in_the_app() {
     let mut app = interactive_app(&dir, runner.clone());
     start(&mut app);
     tick_until(&mut app, waiting_for_approval);
-    assert!(app.timeline().last().unwrap().contains("mock architecture"));
+    assert!(app.review().is_some() && shows(&app, "Review the design"));
+    assert!(matches!(app.waiting(), Some(Waiting::Approval { content, .. }) if content.contains("mock architecture")));
 
     app.update(Message::FeedbackChanged("smaller steps".into()));
     app.update(Message::RevisePressed);
@@ -365,12 +394,17 @@ fn a_design_can_be_sent_back_and_then_approved_in_the_app() {
         &mut app,
         |app| matches!(app.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "slices"),
     );
-    assert!(app.slice_lines().is_empty());
+    assert!(app.sections().iter().all(|section| section.title != "Slices"));
 
     app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     assert_eq!(app.waiting(), None);
-    assert_eq!(app.slice_lines(), ["1. Mock slice (built): The mock outcome."]);
+    let slices = section(&app, "Slices").text();
+    assert!(
+        slices[0].starts_with("1. Mock slice (built on ") && slices[0].contains("\n   The mock outcome."),
+        "{slices:?}"
+    );
+    assert!(shows(&app, "1. Mock slice") && shows(&app, "The mock outcome."));
 }
 
 #[test]
@@ -395,11 +429,16 @@ fn a_run_started_with_the_pause_box_ticked_waits_between_slices() {
     start(&mut app);
 
     tick_until(&mut app, waiting_for_approval);
-    assert_eq!(app.slice_lines(), ["1. One (building): First.", "2. Two (pending): Second."]);
+    let notes = |app: &App| -> Vec<String> { section(app, "Slices").rows.into_iter().map(|row| row.note).collect() };
+    assert!(
+        notes(&app)[0].starts_with("building on ") && notes(&app)[1] == "pending",
+        "{:?}",
+        notes(&app)
+    );
 
     app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
-    assert_eq!(app.slice_lines(), ["1. One (built): First.", "2. Two (built): Second."]);
+    assert!(notes(&app).iter().all(|note| note.starts_with("built on ")), "{:?}", notes(&app));
 }
 
 #[test]
@@ -423,4 +462,82 @@ fn a_prototypes_screenshots_are_shown_while_it_waits_for_approval() {
 
     assert_eq!(app.prototype_screenshots().len(), 1);
     assert!(app.prototype_screenshots()[0].ends_with("page.png"));
+}
+
+fn on_screen(capability: Capability) -> &'static str {
+    match capability {
+        Capability::StartRun => "Start run",
+        Capability::CancelRun => "Cancel run",
+        Capability::AnswerQuestions => "Send answers",
+        Capability::Approve => "Approve",
+        Capability::Revise => "Request changes",
+        Capability::ListRuns => "RUNS",
+        Capability::ShowRun => "Completed",
+        Capability::ListSlices => "SLICES",
+        Capability::ShowPrototype => "SCREENSHOTS",
+        Capability::WatchRun => "ACTIVITY",
+        Capability::ShowProfile => "REPO PROFILE",
+        Capability::ListFragments => "PROMPT FRAGMENTS",
+        Capability::ShowFragment => "my tdd rules",
+        Capability::ShowPipeline => "PIPELINE",
+        Capability::ShowEnvironment => "ENVIRONMENT",
+        Capability::ListFlows => "FLOWS",
+        Capability::ShowFlowResults => "FLOW RESULTS",
+        Capability::ShowDifferences => "DIFFERENCES",
+        Capability::ShowDemo => "DEMO",
+    }
+}
+
+#[test]
+fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
+    let mut seen: Vec<String> = Vec::new();
+    let waiting_on = |artifact: &'static str| move |app: &App| matches!(app.waiting(), Some(Waiting::Approval { artifact: waiting, .. }) if waiting == artifact);
+
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph/fragments")).unwrap();
+    std::fs::write(dir.path().join(".ralph/fragments/tdd.md"), "my tdd rules").unwrap();
+    let design = ralph_core::runner::MOCK_DESIGN.replace("User interface: no", "User interface: yes");
+    let runner = MockRunner::with_lines(["x"])
+        .writing("clarify-questions", "- Which database?\n")
+        .writing("design", design)
+        .drawing("page.png")
+        .committing();
+    let mut app = interactive_app(&dir, runner);
+    start(&mut app);
+    tick_until(&mut app, |app| matches!(app.waiting(), Some(Waiting::Answers { .. })));
+    seen.extend(shown(&app));
+    app.update(Message::AnswerChanged(0, "postgres".into()));
+    app.update(Message::AnswersSubmitted);
+    for artifact in ["design", "prototype", "slices"] {
+        tick_until(&mut app, waiting_on(artifact));
+        seen.extend(shown(&app));
+        app.update(Message::ApprovePressed);
+    }
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    seen.extend(shown(&app));
+    app.update(Message::FragmentSelected("tdd".into()));
+    seen.extend(shown(&app));
+
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph/flows")).unwrap();
+    let config = "[[pipeline]]\nname = \"implement\"\nkind = \"agent\"\nprompt = \"implement\"\n\n[[pipeline]]\nname = \"verify\"\nkind = \"verify\"\n\n[[pipeline]]\nname = \"demo\"\nkind = \"demo\"\n";
+    std::fs::write(dir.path().join(".ralph/config.toml"), config).unwrap();
+    let flow = "demo = true\n\n[[step]]\nrun = \"ls\"\nsnapshot = \"listing\"\n";
+    std::fs::write(dir.path().join(".ralph/flows/files.toml"), flow).unwrap();
+    ralph_core::testkit::git(dir.path(), &["add", "-A"]);
+    ralph_core::testkit::git(dir.path(), &["commit", "-q", "-m", "add a flow"]);
+    let mut app = interactive_app(&dir, MockRunner::with_lines(["x"]).touching("extra.txt"));
+    start(&mut app);
+    tick_until(&mut app, waiting_on("differences"));
+    app.update(Message::ApprovePressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    seen.extend(shown(&app));
+
+    for capability in Capability::ALL {
+        let text = on_screen(capability);
+        assert!(
+            seen.iter().any(|seen| seen == text),
+            "{capability:?}: nothing on screen reads {text:?}"
+        );
+    }
 }

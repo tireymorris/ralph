@@ -11,6 +11,7 @@ pub mod fragments;
 pub mod git;
 pub mod id;
 pub mod pipeline;
+pub mod present;
 mod process;
 pub mod profile;
 pub mod runner;

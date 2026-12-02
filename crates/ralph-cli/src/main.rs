@@ -12,7 +12,8 @@ use ralph_core::config::EnvConfig;
 use ralph_core::engine::Engine;
 use ralph_core::flow::Flow;
 use ralph_core::id::RunId;
-use ralph_core::state::{RunSummary, SliceState, Status, Waiting};
+use ralph_core::present::{self, Entry};
+use ralph_core::state::{RunSummary, Status, Waiting};
 
 const WATCH_POLL: Duration = Duration::from_millis(100);
 const WAITING_EXIT: u8 = 2;
@@ -281,7 +282,7 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         }
         RunAction::Slices { run } => {
             let slices = engine.run(run)?.state.slices;
-            let lines = slices.iter().enumerate().map(|(index, slice)| slice_text(index, slice)).collect();
+            let lines = present::slices(&slices).text();
             print(cli, &slices, lines)?;
         }
         RunAction::Prototype { run } => {
@@ -298,7 +299,7 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         }
         RunAction::Flows { run } => {
             let flows = engine.run(run)?.state.flows;
-            let mut lines: Vec<String> = flows.iter().map(|flow| flow.describe()).collect();
+            let mut lines = present::flows(&flows).text();
             if lines.is_empty() {
                 lines.push("this run has replayed no flows".to_owned());
             }
@@ -306,10 +307,7 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         }
         RunAction::Differences { run } => {
             let differences = engine.run(run)?.state.differences;
-            let mut lines: Vec<String> = differences
-                .iter()
-                .map(|sorted| format!("{}\n{}", sorted.describe(), sorted.difference.diff))
-                .collect();
+            let mut lines = present::differences(&differences).text();
             if lines.is_empty() {
                 lines.push("this run has found no differences from before the change".to_owned());
             }
@@ -317,7 +315,7 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         }
         RunAction::Demo { run } => {
             let demos = engine.run(run)?.state.demos;
-            let mut lines: Vec<String> = demos.iter().map(|demo| demo.describe()).collect();
+            let mut lines = present::demos(&demos).text();
             if lines.is_empty() {
                 lines.push("this run has recorded no demo".to_owned());
             }
@@ -362,14 +360,14 @@ fn watch(cli: &Cli, engine: &Engine, run: &RunId) -> Result<ExitCode> {
             next_seq = record.seq + 1;
             if cli.json {
                 writeln!(stdout, "{}", serde_json::to_string(&record)?)?;
-            } else {
-                writeln!(stdout, "{}", record.event.describe())?;
+            } else if let Some(entry) = Entry::of(&record.event) {
+                writeln!(stdout, "{}", entry.line())?;
             }
         }
         stdout.flush()?;
         if status == Status::Waiting {
             if let Some(waiting) = state.waiting.as_ref().filter(|_| !cli.json) {
-                writeln!(stdout, "{}", reply_hint(run, waiting))?;
+                writeln!(stdout, "{}", waiting_text(run, waiting))?;
             }
             return Ok(ExitCode::from(WAITING_EXIT));
         }
@@ -382,21 +380,6 @@ fn watch(cli: &Cli, engine: &Engine, run: &RunId) -> Result<ExitCode> {
         }
         std::thread::sleep(WATCH_POLL);
     }
-}
-
-fn slice_text(index: usize, state: &SliceState) -> String {
-    let SliceState {
-        slice,
-        status,
-        branch,
-        pull_request,
-    } = state;
-    let branch = branch.as_ref().map(|branch| format!(" on {branch}")).unwrap_or_default();
-    let mut lines = vec![format!("{}. {} [{}{branch}]", index + 1, slice.name, status.label())];
-    lines.extend(pull_request.as_ref().map(|url| format!("   {url}")));
-    lines.push(format!("   {}", slice.outcome));
-    lines.extend(slice.tests.iter().map(|test| format!("   - {test}")));
-    lines.join("\n")
 }
 
 fn waiting_text(run: &RunId, waiting: &Waiting) -> String {

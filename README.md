@@ -10,7 +10,7 @@ v2 is a rebuild in Rust. The v1 Go implementation lives on `main`.
 cargo install --git https://github.com/tireymorris/ralph --branch v2 ralph-cli ralph-app
 ```
 
-This gives you `ralph` (CLI, for agents and scripts) and `ralph-app` (desktop app, for people). Both drive the same engine and stay at feature parity: a command missing from either fails the build.
+This gives you `ralph` (CLI, for agents and scripts) and `ralph-app` (desktop app, for people). Both drive the same engine and render the same descriptions of a run, and tests fail when either lacks something the engine can do.
 
 ## Use
 

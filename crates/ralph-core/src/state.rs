@@ -106,25 +106,6 @@ pub struct FlowState {
     pub failure: Option<StepFailure>,
 }
 
-impl FlowState {
-    pub fn describe(&self) -> String {
-        let FlowState {
-            flow, target, snapshots, ..
-        } = self;
-        match &self.failure {
-            Some(failure) => format!(
-                "{flow} on the {target}: failed at step {}, {}: {}",
-                failure.step, failure.description, failure.message
-            ),
-            None => {
-                let count = snapshots.len();
-                let noun = if count == 1 { "snapshot" } else { "snapshots" };
-                format!("{flow} on the {target}: passed, {count} {noun} in {}", self.dir.display())
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SliceState {
     #[serde(flatten)]

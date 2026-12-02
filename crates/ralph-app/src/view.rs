@@ -5,8 +5,8 @@ use iced::widget::{
     Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_input,
 };
 use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, Font, Padding, Theme, theme};
-use ralph_core::compare::{Sorted, Verdict};
-use ralph_core::state::{Demo, FlowState, RunState, SliceState, SliceStatus, Waiting};
+use ralph_core::present;
+use ralph_core::state::{RunState, Waiting};
 
 use crate::app::{App, Entry, Message, RunRow, Step, Tab, Tone};
 
@@ -27,6 +27,7 @@ const BAD: Color = Color::from_rgb8(0xF0, 0x61, 0x6D);
 
 const TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 const SCREENSHOT_HEIGHT: f32 = 180.0;
+const LONG_NOTE: usize = 24;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
 
@@ -199,7 +200,7 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
     main = main.push(activity(app.log(), asking));
 
     let mut body = row![main].spacing(16).height(Fill);
-    if let Some(details) = details(app, state) {
+    if let Some(details) = details(app) {
         body = body.push(details);
     }
     column![header, steps, body].spacing(14).height(Fill).into()
@@ -320,15 +321,7 @@ impl<'a> markdown::Viewer<'a, Message> for Document {
         code: &'a str,
         _lines: &'a [markdown::Text],
     ) -> Element<'a, Message> {
-        let lines = code.lines().fold(column![].spacing(2), |lines, line| {
-            let ink = match line.chars().next() {
-                Some('+') => GOOD,
-                Some('-') => BAD,
-                Some('@') => MUTED,
-                _ => INK,
-            };
-            lines.push(text(line).size(settings.code_size).font(Font::MONOSPACE).color(ink))
-        });
+        let lines = code_lines(code, settings.code_size.0);
         container(lines)
             .padding(12)
             .width(Fill)
@@ -371,36 +364,23 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
         Tone::Good => marked(GOOD, INK),
         Tone::Bad => marked(BAD, BAD),
         Tone::Wait => marked(WARN, WARN),
+        Tone::Busy => marked(ACCENT, INK),
     }
 }
 
-fn details<'a>(app: &'a App, state: &'a RunState) -> Option<Element<'a, Message>> {
-    let shots = app.gallery();
-    let sections: [(&str, usize, Column<'_, Message>); 6] = [
-        (
-            "Pull requests",
-            state.pull_requests.len(),
-            state.pull_requests.iter().map(|url| link(url.as_str(), url)).collect(),
-        ),
-        ("Slices", state.slices.len(), state.slices.iter().map(slice_row).collect()),
-        (
-            "Differences",
-            state.differences.len(),
-            state.differences.iter().map(difference_row).collect(),
-        ),
-        ("Flows", state.flows.len(), state.flows.iter().map(flow_row).collect()),
-        ("Demo", state.demos.len(), state.demos.iter().map(demo_row).collect()),
-        ("Screenshots", shots.len(), shots.iter().map(|path| screenshot(path)).collect()),
-    ];
-    if sections.iter().all(|(_, count, _)| *count == 0) {
+fn details(app: &App) -> Option<Element<'_, Message>> {
+    let (sections, shots) = (app.sections(), app.gallery());
+    if sections.is_empty() && shots.is_empty() {
         return None;
     }
-    let cards = sections
-        .into_iter()
-        .filter(|(_, count, _)| *count > 0)
-        .fold(column![].spacing(12), |cards, (title, _, body)| {
-            cards.push(card(column![heading(title), body.spacing(10)].spacing(10)))
-        });
+    let mut cards = sections.into_iter().fold(column![].spacing(12), |cards, section| {
+        let rows: Column<'_, Message> = section.rows.into_iter().map(detail_row).collect();
+        cards.push(card(column![heading(section.title), rows.spacing(12)].spacing(10)))
+    });
+    if !shots.is_empty() {
+        let pictures: Column<'_, Message> = shots.iter().map(|path| screenshot(path)).collect();
+        cards = cards.push(card(column![heading("Screenshots"), pictures.spacing(10)].spacing(10)));
+    }
     Some(scroll(cards).width(DETAILS_WIDTH).height(Fill).into())
 }
 
@@ -412,83 +392,57 @@ fn screenshot<'a>(path: &Path) -> Element<'a, Message> {
         .into()
 }
 
-fn slice_row(state: &SliceState) -> Element<'_, Message> {
-    let color = match state.status {
-        SliceStatus::Pending => LINE,
-        SliceStatus::Building => ACCENT,
-        SliceStatus::Built => GOOD,
-        SliceStatus::Stopped => BAD,
+fn detail_row<'a>(row: present::Row) -> Element<'a, Message> {
+    let mut lines = column![].spacing(4).width(Fill);
+    lines = if row.note.chars().count() > LONG_NOTE {
+        lines.push(text(row.title).size(13)).push(text(row.note).size(11).color(FAINT))
+    } else {
+        lines.push(row![text(row.title).size(13).width(Fill), text(row.note).size(11).color(MUTED)].spacing(8))
     };
-    let mut lines = column![
-        row![
-            text(state.slice.name.as_str()).size(13).width(Fill),
-            text(state.status.label()).size(11).color(MUTED)
-        ]
-        .spacing(8),
-        text(state.slice.outcome.as_str()).size(12).color(MUTED),
-    ]
-    .spacing(3);
-    if let Some(url) = &state.pull_request {
-        lines = lines.push(link(url, url));
+    if !row.tags.is_empty() {
+        let tags = row.tags.iter().map(|tag| pill(tag.text, hue(tag.tone)).into());
+        lines = lines.push(Row::with_children(tags).spacing(6));
     }
-    row![container(dot(color)).padding([5, 0]), lines].spacing(8).into()
-}
-
-fn flow_row(flow: &FlowState) -> Element<'_, Message> {
-    let (color, detail) = match &flow.failure {
-        Some(failure) => (
-            if flow.target == "base" { MUTED } else { BAD },
-            format!("failed at step {}, {}: {}", failure.step, failure.description, failure.message),
-        ),
-        None => {
-            let count = flow.snapshots.len();
-            (
-                GOOD,
-                format!("passed, {count} {}", if count == 1 { "snapshot" } else { "snapshots" }),
-            )
-        }
-    };
-    let lines = column![
-        row![
-            text(flow.flow.as_str()).size(13).width(Fill),
-            text(format!("on the {}", flow.target)).size(11).color(MUTED)
-        ]
-        .spacing(8),
-        text(detail).size(12).color(MUTED),
-    ]
-    .spacing(3);
-    row![container(dot(color)).padding([5, 0]), lines].spacing(8).into()
-}
-
-fn difference_row(sorted: &Sorted) -> Element<'_, Message> {
-    let verdict = match sorted.verdict {
-        Some(Verdict::Intended) => Some(pill("intended", GOOD)),
-        Some(Verdict::Regression) => Some(pill("regression", BAD)),
-        None if sorted.accepted => None,
-        None => Some(pill("unsorted", MUTED)),
-    };
-    let accepted = sorted.accepted.then(|| pill("accepted", ACCENT));
-    let tags = Row::with_children(verdict.into_iter().chain(accepted).map(Into::into)).spacing(6);
-    let name = format!("{}/{}", sorted.difference.flow, sorted.difference.snapshot);
-    let mut lines = column![text(name).size(13), tags].spacing(5);
-    if !sorted.reason.is_empty() {
-        lines = lines.push(text(sorted.reason.as_str()).size(12).color(MUTED));
+    if !row.detail.is_empty() {
+        lines = lines.push(text(row.detail).size(12).color(MUTED));
     }
-    lines.into()
-}
-
-fn demo_row(demo: &Demo) -> Element<'_, Message> {
-    let files = demo.files().fold(column![].spacing(2), |files, path| {
-        let name = path
-            .file_name()
-            .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
-        files.push(link(name.into_owned(), &path.to_string_lossy()))
+    lines = row.points.into_iter().fold(lines, |lines, point| {
+        lines.push(text(format!("\u{2022} {point}")).size(12).color(FAINT))
     });
-    let mut lines = column![text(demo.flow.as_str()).size(13), files].spacing(4);
-    if let Some(url) = &demo.url {
-        lines = lines.push(link(url, url));
+    if !row.code.is_empty() {
+        lines = lines.push(code_lines(&row.code, 11.0));
     }
-    lines.into()
+    lines = row
+        .links
+        .into_iter()
+        .fold(lines, |lines, link| lines.push(self::link(link.label, &link.target)));
+    match row.tone {
+        Some(tone) => row![container(dot(hue(tone))).padding([5, 0]), lines].spacing(8).into(),
+        None => lines.into(),
+    }
+}
+
+fn code_lines<'a>(code: &str, size: f32) -> Column<'a, Message> {
+    code.lines().fold(column![].spacing(2), |lines, line| {
+        let ink = match line.chars().next() {
+            Some('+') => GOOD,
+            Some('-') => BAD,
+            Some('@') => MUTED,
+            _ => INK,
+        };
+        lines.push(text(line.to_owned()).size(size).font(Font::MONOSPACE).color(ink))
+    })
+}
+
+fn hue(tone: Tone) -> Color {
+    match tone {
+        Tone::Good => GOOD,
+        Tone::Bad => BAD,
+        Tone::Wait => WARN,
+        Tone::Busy | Tone::Phase => ACCENT,
+        Tone::Quiet => MUTED,
+        Tone::Plain => INK,
+    }
 }
 
 fn repository_page(app: &App) -> Element<'_, Message> {

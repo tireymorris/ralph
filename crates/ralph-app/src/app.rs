@@ -1,86 +1,17 @@
 use std::path::PathBuf;
 
 use iced::widget::markdown;
-use ralph_core::command::{Capability, Command, Outcome};
+use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::Engine;
-use ralph_core::event::Event;
 use ralph_core::id::RunId;
-use ralph_core::state::{Demo, RunState, RunSummary, Status, Waiting};
+use ralph_core::present;
+pub use ralph_core::present::{Entry, Section, Step, Tone};
+use ralph_core::state::{RunState, RunSummary, Waiting};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Runs,
     Repository,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    Done,
-    Current,
-    Failed,
-    Pending,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Phase,
-    Plain,
-    Quiet,
-    Good,
-    Bad,
-    Wait,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub tone: Tone,
-    pub text: String,
-}
-
-impl Entry {
-    fn of(event: &Event) -> Option<Self> {
-        if matches!(event, Event::PhaseCompleted { .. } | Event::RunCreated { .. }) {
-            return None;
-        }
-        let described = event.describe();
-        let first_line = || described.lines().next().unwrap_or_default().trim_end_matches(':').to_owned();
-        let (tone, text) = match event {
-            Event::PhaseStarted { phase, .. } => (Tone::Phase, phase.clone()),
-            Event::Output { text } if text.starts_with("skipped:") => (Tone::Quiet, described),
-            Event::Output { .. } => (Tone::Plain, described),
-            Event::RunCompleted | Event::Approved { .. } | Event::QuestionsAnswered { .. } | Event::DifferencesAccepted { .. } => {
-                (Tone::Good, described)
-            }
-            Event::PullRequestOpened { .. } | Event::DemoUploaded { .. } => (Tone::Good, described),
-            Event::CheckFinished { passed, expect, .. } => {
-                let as_expected = *passed == (*expect == ralph_core::event::Expect::Pass);
-                (if as_expected { Tone::Good } else { Tone::Bad }, first_line())
-            }
-            Event::FlowReplayed { failure, target, .. } => {
-                let tone = if failure.is_none() {
-                    Tone::Good
-                } else if target == "base" {
-                    Tone::Quiet
-                } else {
-                    Tone::Bad
-                };
-                (tone, first_line())
-            }
-            Event::WorktreeCreated { branch, .. } => (Tone::Quiet, format!("working on branch {branch}")),
-            Event::DemoRecorded { demo, failure: None, .. } => {
-                let video = if demo.video.is_some() { "a video and " } else { "" };
-                let shots = demo.screenshots.len();
-                let noun = if shots == 1 { "screenshot" } else { "screenshots" };
-                (Tone::Good, format!("recorded a demo of {}: {video}{shots} {noun}", demo.flow))
-            }
-            Event::DemoRecorded { .. } => (Tone::Bad, first_line()),
-            Event::RunFailed { .. } | Event::RunCancelled | Event::CancelRequested => (Tone::Bad, described),
-            Event::QuestionsAsked { .. } | Event::ApprovalRequested { .. } => (Tone::Wait, first_line()),
-            Event::RevisionRequested { .. } | Event::RecoveryStarted { .. } => (Tone::Wait, described),
-            _ => (Tone::Quiet, described),
-        };
-        Some(Self { tone, text })
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -115,7 +46,6 @@ pub struct App {
     engine: Engine,
     runs: Vec<RunSummary>,
     selected: Option<RunId>,
-    timeline: Vec<String>,
     log: Vec<Entry>,
     review: Option<(String, Vec<markdown::Item>)>,
     phases: Vec<String>,
@@ -141,7 +71,6 @@ impl App {
             engine,
             runs: Vec::new(),
             selected: None,
-            timeline: Vec::new(),
             log: Vec::new(),
             review: None,
             phases: Vec::new(),
@@ -165,30 +94,6 @@ impl App {
             app.select(latest);
         }
         app
-    }
-
-    pub fn surface_for(capability: Capability) -> &'static str {
-        match capability {
-            Capability::StartRun => "prompt composer",
-            Capability::CancelRun => "cancel button",
-            Capability::AnswerQuestions => "question form",
-            Capability::Approve => "approve button",
-            Capability::Revise => "request changes form",
-            Capability::ListRuns => "run list",
-            Capability::ShowRun => "run header",
-            Capability::ListSlices => "slice list",
-            Capability::ShowPrototype => "prototype screenshots",
-            Capability::WatchRun => "run timeline",
-            Capability::ShowProfile => "profile panel",
-            Capability::ListFragments => "fragment list",
-            Capability::ShowFragment => "fragment viewer",
-            Capability::ShowPipeline => "pipeline panel",
-            Capability::ShowEnvironment => "environment panel",
-            Capability::ListFlows => "flow list",
-            Capability::ShowFlowResults => "flow results",
-            Capability::ShowDifferences => "difference list",
-            Capability::ShowDemo => "demo gallery",
-        }
     }
 
     pub fn update(&mut self, message: Message) {
@@ -276,32 +181,18 @@ impl App {
         self.review.as_ref().map(|(_, items)| items.as_slice())
     }
 
-    pub fn selected_state(&self) -> Option<&RunState> {
-        self.selected_run().map(|run| &run.state)
+    pub fn steps(&self) -> Vec<(String, Step)> {
+        self.selected_state()
+            .map(|state| present::steps(&self.phases, state))
+            .unwrap_or_default()
     }
 
-    pub fn steps(&self) -> Vec<(String, Step)> {
-        let Some(state) = self.selected_state() else {
-            return Vec::new();
-        };
-        let finished = state.status == Status::Completed;
-        let stopped = state.status.is_terminal() && !finished;
-        let current = state
-            .phase
-            .as_ref()
-            .and_then(|phase| self.phases.iter().position(|name| name == phase));
-        let step = |index: usize| match current {
-            _ if finished => Step::Done,
-            Some(current) if index < current => Step::Done,
-            Some(current) if index == current && stopped => Step::Failed,
-            Some(current) if index == current => Step::Current,
-            _ => Step::Pending,
-        };
-        self.phases
-            .iter()
-            .enumerate()
-            .map(|(index, name)| (name.clone(), step(index)))
-            .collect()
+    pub fn sections(&self) -> Vec<Section> {
+        self.selected_state().map(present::sections).unwrap_or_default()
+    }
+
+    pub fn selected_state(&self) -> Option<&RunState> {
+        self.selected_run().map(|run| &run.state)
     }
 
     pub fn auto(&self) -> bool {
@@ -352,10 +243,6 @@ impl App {
         self.viewed_fragment.as_ref().map(|(name, text)| (name.as_str(), text.as_str()))
     }
 
-    pub fn timeline(&self) -> &[String] {
-        &self.timeline
-    }
-
     pub fn repo_label(&self) -> String {
         self.engine.repo().display().to_string()
     }
@@ -370,37 +257,6 @@ impl App {
                 updated_at_ms: run.state.updated_at_ms,
                 selected: self.selected.as_ref() == Some(&run.id),
             })
-            .collect()
-    }
-
-    pub fn slice_lines(&self) -> Vec<String> {
-        let slices = self.selected_run().map(|run| run.state.slices.as_slice()).unwrap_or_default();
-        slices
-            .iter()
-            .enumerate()
-            .map(|(index, state)| {
-                let (slice, status) = (&state.slice, state.status.label());
-                format!("{}. {} ({status}): {}", index + 1, slice.name, slice.outcome)
-            })
-            .collect()
-    }
-
-    pub fn flow_result_lines(&self) -> Vec<String> {
-        let flows = self.selected_run().map(|run| run.state.flows.as_slice()).unwrap_or_default();
-        flows.iter().map(|flow| flow.describe()).collect()
-    }
-
-    pub fn difference_lines(&self) -> Vec<String> {
-        let differences = self.selected_run().map(|run| run.state.differences.as_slice()).unwrap_or_default();
-        differences.iter().map(|sorted| sorted.describe()).collect()
-    }
-
-    pub fn demo_lines(&self) -> Vec<String> {
-        let demos = self.selected_run().map(|run| run.state.demos.as_slice()).unwrap_or_default();
-        let files = |demo: &Demo| demo.files().map(|path| format!("  {}", path.display())).collect::<Vec<_>>();
-        demos
-            .iter()
-            .flat_map(|demo| std::iter::once(demo.flow.clone()).chain(files(demo)))
             .collect()
     }
 
@@ -438,7 +294,6 @@ impl App {
 
     fn select(&mut self, run: RunId) {
         self.selected = Some(run);
-        self.timeline.clear();
         self.log.clear();
         self.next_seq = 0;
         self.refresh();
@@ -491,7 +346,6 @@ impl App {
             for record in records {
                 self.next_seq = record.seq + 1;
                 self.log.extend(Entry::of(&record.event));
-                self.timeline.push(record.event.describe());
             }
         }
     }
