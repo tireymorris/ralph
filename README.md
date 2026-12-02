@@ -29,6 +29,7 @@ ralph run revise <id> "..."     # send either back with feedback
 ralph run list
 ralph run show <id>
 ralph run slices <id>           # the slices the run is building, in order
+ralph run prototype <id>        # the prototype's branch, notes and screenshots
 ralph run cancel <id>
 ralph profile show              # commands and convention files Ralph will use
 ralph pipeline show             # the phases a run goes through
@@ -47,19 +48,20 @@ Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touc
 
 1. `clarify`: an agent reads the code and writes down questions only a person can answer. The run waits for the answers (it moves on by itself when there are none).
 2. `design`: an agent writes the design: outcome, architecture, program design, alternatives, risks, test strategy, and whether the change has a user interface. Ralph sends a design with a missing part straight back to the agent. The run then waits until you approve it or send it back with feedback, as many times as you like.
-3. `slices`: an agent splits the approved design into vertical slices, each with one outcome a user or caller could notice and the tests that prove it. Ralph sends an unusable list back to the agent, then waits for you to approve the list or send it back.
-Steps 4 to 9 run once for each slice. Every slice is built on its own branch, `ralph/<id>-<n>-<name>`, stacked on the slice before it, and its review looks only at that slice's changes. With `--pause-per-slice` the run waits after each slice but the last: approve to go on, or send the slice back with feedback to have it reworked.
+3. `prototype`: only when the design says the change has a user interface. An agent builds a throwaway prototype on its own branch, `ralph/<id>-prototype`, from the application's real components with sample data, and saves screenshots. The run waits until you approve it or send it back. The prototype guides the real build but its branch is never merged.
+4. `slices`: an agent splits the approved design into vertical slices, each with one outcome a user or caller could notice and the tests that prove it. Ralph sends an unusable list back to the agent, then waits for you to approve the list or send it back.
+Steps 5 to 10 run once for each slice. Every slice is built on its own branch, `ralph/<id>-<n>-<name>`, stacked on the slice before it, and its review looks only at that slice's changes. With `--pause-per-slice` the run waits after each slice but the last: approve to go on, or send the slice back with feedback to have it reworked.
 
-4. `tests`: an agent writes the tests for the change and nothing else.
-5. `red`: Ralph runs the test command and requires it to fail, which proves the tests test something. If it passes, the tests go back to the agent. This gate is skipped when the agent found nothing to test and changed nothing.
-6. `implement`: an agent makes the change, following the answers and the approved design, until the tests pass.
-7. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command goes back to an agent with its output, up to three times; after that the run fails with the output.
+5. `tests`: an agent writes the tests for the change and nothing else.
+6. `red`: Ralph runs the test command and requires it to fail, which proves the tests test something. If it passes, the tests go back to the agent. This gate is skipped when the agent found nothing to test and changed nothing.
+7. `implement`: an agent makes the change, following the answers and the approved design, until the tests pass.
+8. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command goes back to an agent with its output, up to three times; after that the run fails with the output.
 
-8. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
-9. `recheck`: the checks run again if the review changed anything.
-10. `publish`: an agent writes a pull request title and description for each slice. The run waits until you approve them all or send them back. On approval Ralph pushes every slice branch and opens one draft pull request per slice with `gh`, the first into the branch the run started from and each later one into the slice before it. This phase is skipped when the repository has no `origin` remote or the run made no commits.
+9. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
+10. `recheck`: the checks run again if the review changed anything.
+11. `publish`: an agent writes a pull request title and description for each slice. The run waits until you approve them all or send them back. On approval Ralph pushes every slice branch and opens one draft pull request per slice with `gh`, the first into the branch the run started from and each later one into the slice before it. This phase is skipped when the repository has no `origin` remote or the run made no commits.
 
-`--auto` (or the checkbox in the app) skips the questions and approves the design and the slices. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
+`--auto` (or the checkbox in the app) skips the questions and approves the design, the prototype and the slices. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
 
 State lives in `.ralph/state/` (runs, logs, worktrees), which Ralph excludes from git locally.
 
@@ -94,6 +96,11 @@ prompt = "design"
 produces = "design"             # the agent must write this; later prompts can read it
 requires = ["## Risks"]         # lines it must contain, or it goes back to the agent
 approve = true                  # wait for approval before going on
+
+[[pipeline]]
+name = "prototype"
+kind = "prototype"              # skipped unless the design says "User interface: yes"
+prompt = "prototype"
 
 [[pipeline]]
 name = "slices"
@@ -153,6 +160,7 @@ Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md`
 | `artifact_path` | where this phase must write what it `produces` (or its questions) |
 | `artifacts.<name>` | what earlier phases produced; an `ask` phase stores its questions and answers under its own name |
 | `base`, `branch` | the commit the run started from and the run's branch |
+| `prototype_dir` | where the prototype agent saves its screenshots |
 | `slice` | in a `per_slice` phase: `index`, `total`, `name`, `outcome`, `tests`, and `feedback` when the slice was sent back |
 | `feedback` | the reviewer's feedback when a design or a pull request description is sent back |
 | `failure` | in a gate's `fix` fragment: the `command` name, the command line it `run`, and its `output` |

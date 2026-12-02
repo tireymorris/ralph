@@ -59,6 +59,11 @@ pub fn switch_to_new_branch(dir: &Path, branch: &str) -> Result<()> {
     git(dir, &["switch", "--quiet", "--create", branch]).map(drop)
 }
 
+pub fn switch_back(dir: &Path, branch: &str) -> Result<()> {
+    git(dir, &["checkout", "--force", "--quiet", branch])?;
+    git(dir, &["clean", "--force", "-d", "--quiet"]).map(drop)
+}
+
 pub fn summary_since(dir: &Path, base: &str) -> Result<String> {
     let range = format!("{base}..HEAD");
     let commits = git(dir, &["log", "--oneline", "--reverse", &range])?;

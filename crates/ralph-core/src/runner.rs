@@ -57,6 +57,7 @@ pub struct MockRunner {
     touch: Option<String>,
     touch_when: Vec<(String, String)>,
     commit: bool,
+    drawings: Vec<String>,
     turns: BTreeMap<String, Vec<String>>,
     written: Arc<Mutex<BTreeMap<String, usize>>>,
     artifacts: BTreeMap<String, String>,
@@ -84,6 +85,11 @@ impl MockRunner {
 
     pub fn touching_when(mut self, prompt_contains: impl Into<String>, file: impl Into<String>) -> Self {
         self.touch_when.push((prompt_contains.into(), file.into()));
+        self
+    }
+
+    pub fn drawing(mut self, screenshot: impl Into<String>) -> Self {
+        self.drawings.push(screenshot.into());
         self
     }
 
@@ -146,6 +152,11 @@ impl Runner for MockRunner {
         }
         if let Some(path) = ctx.artifact.filter(|_| !self.skip_artifacts) {
             let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+            if let Some(dir) = path.parent().filter(|_| name == "prototype").map(|run| run.join("prototype")) {
+                for drawing in &self.drawings {
+                    std::fs::write(dir.join(drawing), "png").map_err(|err| RunnerError::Failed(err.to_string()))?;
+                }
+            }
             std::fs::write(path, self.artifact_text(name)).map_err(|err| RunnerError::Failed(err.to_string()))?;
         }
         if self.commit {
@@ -339,6 +350,13 @@ fn mock_from_env() -> MockRunner {
     let lines = number("RALPH_MOCK_LINES", 3);
     let runner = MockRunner::with_lines((1..=lines).map(|n| format!("mock output {n}")))
         .delay(Duration::from_millis(number("RALPH_MOCK_DELAY_MS", 0)));
+    let runner = if std::env::var("RALPH_MOCK_UI").is_ok() {
+        runner
+            .writing("design", MOCK_DESIGN.replace("User interface: no", "User interface: yes"))
+            .drawing("mock-screen.png")
+    } else {
+        runner
+    };
     let scripted = [("RALPH_MOCK_QUESTIONS", "clarify-questions"), ("RALPH_MOCK_SLICES", "slices")];
     scripted
         .into_iter()

@@ -21,6 +21,7 @@ pub enum Capability {
     ListRuns,
     ShowRun,
     ListSlices,
+    ShowPrototype,
     WatchRun,
     ShowProfile,
     ListFragments,
@@ -29,7 +30,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 14] = [
         Capability::StartRun,
         Capability::CancelRun,
         Capability::AnswerQuestions,
@@ -38,6 +39,7 @@ impl Capability {
         Capability::ListRuns,
         Capability::ShowRun,
         Capability::ListSlices,
+        Capability::ShowPrototype,
         Capability::WatchRun,
         Capability::ShowProfile,
         Capability::ListFragments,

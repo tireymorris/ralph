@@ -14,7 +14,7 @@ use crate::event::{Control, Event, Expect};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::{Gate, PULL_REQUEST, Phase, PhaseKind, Publish, SLICES};
+use crate::pipeline::{DESIGN, Gate, PROTOTYPE, PULL_REQUEST, Phase, PhaseKind, Publish, SLICES};
 use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
@@ -83,6 +83,7 @@ struct Brief<'a> {
     base: &'a str,
     run_base: &'a str,
     branch: &'a str,
+    prototype_dir: &'a Path,
     turn: Option<&'a SliceTurn<'a>>,
 }
 
@@ -103,6 +104,7 @@ impl Brief<'_> {
             "base": self.base,
             "branch": self.branch,
             "artifact_path": artifact_path,
+            "prototype_dir": self.prototype_dir,
             "artifact": artifact_path.and_then(Path::file_stem).and_then(|stem| stem.to_str()),
             "artifacts": artifacts,
             "feedback": feedback,
@@ -134,6 +136,7 @@ struct Session {
     slices: Vec<Slice>,
     stack: Vec<Built>,
     start_branch: Option<String>,
+    prototype_dir: PathBuf,
     changed: bool,
 }
 
@@ -185,6 +188,7 @@ impl Worker<'_> {
             slices: Vec::new(),
             stack: Vec::new(),
             start_branch: git::current_branch(&self.workspace.repo),
+            prototype_dir: self.store.artifact_path(self.id, PROTOTYPE),
             changed: false,
         };
         let mut rest = pipeline.phases.as_slice();
@@ -285,6 +289,7 @@ impl Worker<'_> {
             base: turn.map_or(&session.base, |turn| &turn.base),
             run_base: &session.base,
             branch: &session.branch,
+            prototype_dir: &session.prototype_dir,
             turn,
         };
         let artifacts = &mut session.artifacts;
@@ -304,6 +309,7 @@ impl Worker<'_> {
             PhaseKind::Slices { prompt: fragment, approve } => {
                 session.slices = self.slices_phase(&brief, fragment, *approve && !auto, artifacts)?;
             }
+            PhaseKind::Prototype { prompt: fragment, approve } => self.prototype_phase(&brief, fragment, *approve && !auto, artifacts)?,
             PhaseKind::Publish(publish) => {
                 self.publish_phase(&brief, publish, &session.stack, session.start_branch.as_deref(), artifacts)?
             }
@@ -520,6 +526,85 @@ impl Worker<'_> {
                 slices: slices.clone(),
             })?;
             return Ok(slices);
+        }
+    }
+
+    fn prototype_phase(
+        &self,
+        brief: &Brief<'_>,
+        fragment: &str,
+        approve: bool,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        let declares_ui = |line: &str| {
+            let line = line.trim().to_lowercase();
+            line.starts_with("user interface:") && line.contains("yes")
+        };
+        if !artifacts.get(DESIGN).is_some_and(|design| design.lines().any(declares_ui)) {
+            return self.note("skipped: the design has no user interface");
+        }
+        let branch = format!("{}-prototype", brief.branch);
+        std::fs::create_dir_all(brief.prototype_dir)?;
+        git::switch_to_new_branch(brief.workdir, &branch)?;
+        let built = self.build_prototype(brief, fragment, &branch, approve, artifacts);
+        git::switch_back(brief.workdir, brief.branch)?;
+        built
+    }
+
+    fn build_prototype(
+        &self,
+        brief: &Brief<'_>,
+        fragment: &str,
+        branch: &str,
+        approve: bool,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        let mut feedback: Option<String> = None;
+        loop {
+            let notes = self
+                .produce(brief, fragment, Some(PROTOTYPE), feedback.as_deref(), artifacts)?
+                .unwrap_or_default();
+            let mut screenshots: Vec<PathBuf> = std::fs::read_dir(brief.prototype_dir)?
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.extension().and_then(|extension| extension.to_str()).is_some_and(is_image))
+                .collect();
+            screenshots.sort();
+            artifacts.insert(
+                PROTOTYPE.to_owned(),
+                format!("{}\n\nThe prototype's code is on the branch {branch}.", notes.trim()),
+            );
+            self.emit(Event::PrototypeBuilt {
+                phase: brief.phase.to_owned(),
+                branch: branch.to_owned(),
+                notes: notes.clone(),
+                screenshots: screenshots.clone(),
+            })?;
+            if !approve {
+                return Ok(());
+            }
+            let shown: Vec<String> = screenshots.iter().map(|path| format!("- {}", path.display())).collect();
+            let shown = if shown.is_empty() { "- none".to_owned() } else { shown.join("\n") };
+            let mark = self.store.controls(self.id)?.len();
+            self.emit(Event::ApprovalRequested {
+                phase: brief.phase.to_owned(),
+                artifact: PROTOTYPE.to_owned(),
+                content: format!("{}\n\nBranch: {branch}\nScreenshots:\n{shown}", notes.trim()),
+            })?;
+            match self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? {
+                Control::Revise { feedback: text } => {
+                    self.emit(Event::RevisionRequested {
+                        phase: brief.phase.to_owned(),
+                        feedback: text.clone(),
+                    })?;
+                    feedback = Some(text);
+                }
+                _ => {
+                    return Ok(self.emit(Event::Approved {
+                        phase: brief.phase.to_owned(),
+                        artifact: PROTOTYPE.to_owned(),
+                    })?);
+                }
+            }
         }
     }
 
@@ -784,6 +869,10 @@ impl Worker<'_> {
         }
         self.cancel_seen.get()
     }
+}
+
+fn is_image(extension: &str) -> bool {
+    ["png", "jpg", "jpeg", "gif", "webp"].contains(&extension.to_lowercase().as_str())
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {

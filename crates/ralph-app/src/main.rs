@@ -1,13 +1,14 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use iced::widget::{Column, button, checkbox, column, container, row, scrollable, text, text_input};
+use iced::widget::{Column, button, checkbox, column, container, image, row, scrollable, text, text_input};
 use iced::{Element, Fill};
 use ralph_app::app::{App, Message};
 use ralph_core::engine::Engine;
 use ralph_core::state::Waiting;
 
 const REFRESH: Duration = Duration::from_millis(300);
+const SCREENSHOT_HEIGHT: f32 = 260.0;
 
 fn main() -> ExitCode {
     if let Some(code) = ralph_core::worker::run_if_requested(std::env::args_os()) {
@@ -105,7 +106,14 @@ fn view(app: &App) -> Element<'_, Message> {
         let pane = column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()];
         match app.waiting() {
             Some(Waiting::Answers { questions, .. }) => pane.push(question_form(questions, app.answers())),
-            Some(Waiting::Approval { artifact, .. }) => pane.push(review_form(artifact, app.feedback())),
+            Some(Waiting::Approval { artifact, .. }) => {
+                let shots = app.prototype_screenshots().iter().filter(|_| artifact == "prototype");
+                let gallery = shots.fold(row![].spacing(8), |gallery, path| {
+                    gallery.push(image(path.clone()).height(SCREENSHOT_HEIGHT))
+                });
+                pane.push(scrollable(gallery).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::default())))
+                    .push(review_form(artifact, app.feedback()))
+            }
             None => pane,
         }
     };

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use ralph_core::command::{Capability, Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
@@ -82,6 +84,7 @@ impl App {
             Capability::ListRuns => "run list",
             Capability::ShowRun => "run header",
             Capability::ListSlices => "slice list",
+            Capability::ShowPrototype => "prototype screenshots",
             Capability::WatchRun => "run timeline",
             Capability::ShowProfile => "profile panel",
             Capability::ListFragments => "fragment list",
@@ -227,6 +230,11 @@ impl App {
                 format!("{}. {} ({status}): {}", index + 1, slice.name, slice.outcome)
             })
             .collect()
+    }
+
+    pub fn prototype_screenshots(&self) -> &[PathBuf] {
+        let prototype = self.selected_run().and_then(|run| run.state.prototype.as_ref());
+        prototype.map(|prototype| prototype.screenshots.as_slice()).unwrap_or_default()
     }
 
     pub fn selected_status(&self) -> Option<&'static str> {

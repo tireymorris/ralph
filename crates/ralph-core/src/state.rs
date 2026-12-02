@@ -64,6 +64,13 @@ impl SliceStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Prototype {
+    pub branch: String,
+    pub notes: String,
+    pub screenshots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SliceState {
     #[serde(flatten)]
     pub slice: Slice,
@@ -86,6 +93,7 @@ pub struct RunState {
     pub branch: Option<String>,
     pub phase: Option<String>,
     pub pull_requests: Vec<String>,
+    pub prototype: Option<Prototype>,
     pub slices: Vec<SliceState>,
     pub event_count: u64,
 }
@@ -109,6 +117,7 @@ impl RunState {
                         branch: None,
                         phase: None,
                         pull_requests: Vec::new(),
+                        prototype: None,
                         slices: Vec::new(),
                         event_count: 1,
                     });
@@ -131,6 +140,18 @@ impl RunState {
             | Event::CheckFinished { .. }
             | Event::ReviewFinished { .. }
             | Event::RecoveryStarted { .. } => {}
+            Event::PrototypeBuilt {
+                branch,
+                notes,
+                screenshots,
+                ..
+            } => {
+                self.prototype = Some(Prototype {
+                    branch: branch.clone(),
+                    notes: notes.clone(),
+                    screenshots: screenshots.clone(),
+                });
+            }
             Event::SlicesPlanned { slices, .. } => {
                 self.slices = slices
                     .iter()

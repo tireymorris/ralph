@@ -41,6 +41,12 @@ pub enum Event {
         expect: Expect,
         output: String,
     },
+    PrototypeBuilt {
+        phase: String,
+        branch: String,
+        notes: String,
+        screenshots: Vec<PathBuf>,
+    },
     SlicesPlanned {
         phase: String,
         slices: Vec<Slice>,
@@ -152,6 +158,9 @@ impl Event {
             Event::ReviewFinished { round, findings, .. } => {
                 let listed: Vec<String> = findings.iter().map(|finding| format!("- {finding}")).collect();
                 format!("review round {round}: {} to address\n{}", findings.len(), listed.join("\n"))
+            }
+            Event::PrototypeBuilt { branch, screenshots, .. } => {
+                format!("prototype built on {branch} with {} screenshots", screenshots.len())
             }
             Event::SlicesPlanned { slices, .. } => format!("planned {} slices:\n{}", slices.len(), slice::describe(slices)),
             Event::SliceStarted { index, name, branch } => format!("slice {index} started: {name} (branch {branch})"),

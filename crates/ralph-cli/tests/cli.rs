@@ -270,3 +270,22 @@ fn a_run_can_pause_after_each_slice() {
     let (code, _) = watch(repo.path(), &run);
     assert_eq!(code, Some(0));
 }
+
+#[test]
+fn a_runs_prototype_is_shown_with_its_branch_notes_and_screenshots() {
+    let repo = ralph_core::testkit::git_repo();
+    let run = start_with(repo.path(), &[("RALPH_MOCK_UI", "1")], &["--json", "run", "start", "add a page"]);
+    watch(repo.path(), &run);
+    ralph(repo.path(), &[], &["run", "approve", &run]);
+    let (code, last) = watch(repo.path(), &run);
+    assert_eq!((code, last["artifact"].as_str()), (Some(2), Some("prototype")));
+
+    let shown = json(&ralph(repo.path(), &[], &["--json", "run", "prototype", &run]));
+    let text = String::from_utf8_lossy(&ralph(repo.path(), &[], &["run", "prototype", &run]).stdout).into_owned();
+    let none = ralph(repo.path(), &[], &["run", "prototype", &start(repo.path(), &[], "no page")]);
+
+    assert_eq!(shown["branch"], format!("ralph/{run}-prototype"));
+    assert!(shown["screenshots"][0].as_str().unwrap().ends_with("mock-screen.png"));
+    assert!(text.contains("mock prototype") && text.contains("mock-screen.png"), "{text}");
+    assert!(String::from_utf8_lossy(&none.stdout).contains("no prototype"));
+}

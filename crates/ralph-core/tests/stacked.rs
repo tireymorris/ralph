@@ -70,7 +70,7 @@ fn each_slice_is_built_in_turn_on_its_own_branch_stacked_on_the_one_before() {
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     let per_slice = ["tests", "red", "implement", "checks", "review", "recheck"];
-    let mut expected = vec!["clarify", "design", "slices", "slice 1 started"];
+    let mut expected = vec!["clarify", "design", "prototype", "slices", "slice 1 started"];
     expected.extend(per_slice);
     expected.extend(["slice 1 completed", "slice 2 started"]);
     expected.extend(per_slice);

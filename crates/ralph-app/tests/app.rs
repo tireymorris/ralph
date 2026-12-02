@@ -254,3 +254,26 @@ fn a_run_started_with_the_pause_box_ticked_waits_between_slices() {
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     assert_eq!(app.slice_lines(), ["1. One (built): First.", "2. Two (built): Second."]);
 }
+
+#[test]
+fn a_prototypes_screenshots_are_shown_while_it_waits_for_approval() {
+    let dir = ralph_core::testkit::git_repo();
+    let design = ralph_core::runner::MOCK_DESIGN.replace("User interface: no", "User interface: yes");
+    let runner = MockRunner::with_lines(["x"])
+        .writing("design", design)
+        .drawing("page.png")
+        .committing();
+    let mut app = interactive_app(&dir, runner);
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+    assert!(app.prototype_screenshots().is_empty());
+
+    app.update(Message::ApprovePressed);
+    tick_until(
+        &mut app,
+        |app| matches!(app.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "prototype"),
+    );
+
+    assert_eq!(app.prototype_screenshots().len(), 1);
+    assert!(app.prototype_screenshots()[0].ends_with("page.png"));
+}

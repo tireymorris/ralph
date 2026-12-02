@@ -102,6 +102,8 @@ enum RunAction {
     Show { run: RunId },
     /// List the slices a run is building, in order
     Slices { run: RunId },
+    /// Show a run's user interface prototype: its branch, notes and screenshots
+    Prototype { run: RunId },
     /// Stream a run's events until it finishes (exit 0), fails (1) or waits for a reply (2)
     Watch { run: RunId },
 }
@@ -117,6 +119,7 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::ListRuns => ["run", "list"],
         Capability::ShowRun => ["run", "show"],
         Capability::ListSlices => ["run", "slices"],
+        Capability::ShowPrototype => ["run", "prototype"],
         Capability::WatchRun => ["run", "watch"],
         Capability::ShowProfile => ["profile", "show"],
         Capability::ListFragments => ["fragment", "list"],
@@ -223,6 +226,18 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
             let slices = engine.run(run)?.state.slices;
             let lines = slices.iter().enumerate().map(|(index, slice)| slice_text(index, slice)).collect();
             print(cli, &slices, lines)?;
+        }
+        RunAction::Prototype { run } => {
+            let prototype = engine.run(run)?.state.prototype;
+            let lines = match &prototype {
+                Some(prototype) => {
+                    let mut lines = vec![format!("branch: {}", prototype.branch), prototype.notes.trim().to_owned()];
+                    lines.extend(prototype.screenshots.iter().map(|path| format!("screenshot: {}", path.display())));
+                    lines
+                }
+                None => vec!["this run has no prototype".to_owned()],
+            };
+            print(cli, &prototype, lines)?;
         }
         RunAction::Watch { run } => return watch(cli, &engine, run),
     }

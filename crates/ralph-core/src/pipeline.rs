@@ -23,6 +23,8 @@ const DEFAULT_ROUNDS: u32 = 2;
 const DEFAULT_REMOTE: &str = "origin";
 pub const PULL_REQUEST: &str = "pull-request";
 pub const SLICES: &str = "slices";
+pub const PROTOTYPE: &str = "prototype";
+pub const DESIGN: &str = "design";
 const PER_SLICE: [&str; 6] = ["tests", "red", "implement", "checks", "review", "recheck"];
 const DEFAULT_PUBLISH_COMMAND: [&str; 12] = [
     "gh",
@@ -91,6 +93,10 @@ pub enum PhaseKind {
         prompt: String,
         approve: bool,
     },
+    Prototype {
+        prompt: String,
+        approve: bool,
+    },
     Gate(Gate),
     Review {
         prompt: String,
@@ -125,6 +131,7 @@ impl PhaseKind {
             PhaseKind::Agent { .. } => "agent",
             PhaseKind::Ask { .. } => "ask",
             PhaseKind::Slices { .. } => "slices",
+            PhaseKind::Prototype { .. } => "prototype",
             PhaseKind::Gate(_) => "gate",
             PhaseKind::Review { .. } => "review",
             PhaseKind::Publish(_) => "publish",
@@ -253,6 +260,15 @@ impl Pipeline {
                         when_changed: phase.when_changed.unwrap_or(false),
                     })
                 }
+                "prototype" => {
+                    if !artifacts.insert(PROTOTYPE.to_owned()) {
+                        return Err(invalid(format!("phase {name:?}: only one phase can build the prototype")));
+                    }
+                    PhaseKind::Prototype {
+                        prompt: fragment("a prototype")?,
+                        approve: phase.approve.unwrap_or(true),
+                    }
+                }
                 "slices" => {
                     if !artifacts.insert(SLICES.to_owned()) {
                         return Err(invalid(format!("phase {name:?}: only one phase can plan the slices")));
@@ -298,7 +314,7 @@ impl Pipeline {
                 }
                 other => {
                     return Err(invalid(format!(
-                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"slices\", \"gate\", \"review\" or \"publish\")"
+                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\" or \"publish\")"
                     )));
                 }
             };
@@ -345,6 +361,13 @@ impl Pipeline {
                         prompt: "design".into(),
                         produces: Some("design".into()),
                         requires: DESIGN_PARTS.map(str::to_owned).to_vec(),
+                        approve: true,
+                    },
+                ),
+                phase(
+                    "prototype",
+                    PhaseKind::Prototype {
+                        prompt: "prototype".into(),
                         approve: true,
                     },
                 ),
@@ -443,6 +466,10 @@ impl Pipeline {
                         format!("agent, prompt fragment {prompt}{writes}{waits}")
                     }
                     PhaseKind::Ask { prompt } => format!("ask, prompt fragment {prompt}, waits for answers"),
+                    PhaseKind::Prototype { prompt, approve } => {
+                        let waits = if *approve { ", waits for approval" } else { "" };
+                        format!("prototype, prompt fragment {prompt}, only when the design has a user interface{waits}")
+                    }
                     PhaseKind::Slices { prompt, approve } => {
                         let waits = if *approve { ", waits for approval" } else { "" };
                         format!("slices, prompt fragment {prompt}, splits the work into slices{waits}")
