@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 #[cfg(test)]
-use ralph_core::command::CommandKind;
+use ralph_core::command::Capability;
 use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
@@ -36,6 +36,15 @@ enum Area {
     /// Start, inspect and control runs
     #[command(subcommand)]
     Run(RunAction),
+    /// Inspect what Ralph knows about this repository
+    #[command(subcommand)]
+    Profile(ProfileAction),
+}
+
+#[derive(Subcommand)]
+enum ProfileAction {
+    /// Show the commands and convention files Ralph will use
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -53,10 +62,14 @@ enum RunAction {
 }
 
 #[cfg(test)]
-fn cli_path(kind: CommandKind) -> [&'static str; 2] {
-    match kind {
-        CommandKind::StartRun => ["run", "start"],
-        CommandKind::CancelRun => ["run", "cancel"],
+fn cli_path(capability: Capability) -> [&'static str; 2] {
+    match capability {
+        Capability::StartRun => ["run", "start"],
+        Capability::CancelRun => ["run", "cancel"],
+        Capability::ListRuns => ["run", "list"],
+        Capability::ShowRun => ["run", "show"],
+        Capability::WatchRun => ["run", "watch"],
+        Capability::ShowProfile => ["profile", "show"],
     }
 }
 
@@ -76,7 +89,18 @@ fn main() -> ExitCode {
 
 fn execute(cli: &Cli) -> Result<ExitCode> {
     let engine = Engine::open(std::path::absolute(&cli.repo)?);
-    let Area::Run(action) = &cli.area;
+    let action = match &cli.area {
+        Area::Run(action) => action,
+        Area::Profile(ProfileAction::Show) => {
+            let profile = engine.profile()?;
+            if cli.json {
+                println!("{}", serde_json::to_string(&profile)?);
+            } else {
+                profile.describe().iter().for_each(|line| println!("{line}"));
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
     match action {
         RunAction::Start { prompt } => {
             report(cli, &engine.dispatch(Command::StartRun { prompt: prompt.clone() })?)?;
@@ -154,9 +178,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_engine_command_has_a_cli_subcommand() {
+    fn every_engine_capability_has_a_cli_subcommand() {
         let root = Cli::command();
-        for kind in CommandKind::ALL {
+        for kind in Capability::ALL {
             let [area, action] = cli_path(kind);
             let found = root.find_subcommand(area).and_then(|area| area.find_subcommand(action));
             assert!(found.is_some(), "no `ralph {area} {action}` for {kind:?}");

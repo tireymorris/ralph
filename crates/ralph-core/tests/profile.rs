@@ -1,0 +1,120 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::Path;
+
+use ralph_core::error::Error;
+use ralph_core::profile::{Profile, Source};
+
+fn write(dir: &Path, file: &str, content: &str) {
+    let path = dir.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn command<'a>(profile: &'a Profile, name: &str) -> (&'a str, Source) {
+    let command = profile
+        .commands
+        .get(name)
+        .unwrap_or_else(|| panic!("no {name} command in {profile:?}"));
+    (command.run.as_str(), command.source)
+}
+
+#[test]
+fn a_rust_repo_gets_cargo_commands_without_any_config() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "Cargo.toml", "[package]\nname = \"x\"\n");
+
+    let profile = Profile::load(dir.path()).unwrap();
+
+    assert_eq!(profile.stacks, ["rust"]);
+    assert_eq!(command(&profile, "test"), ("cargo test --workspace", Source::Detected));
+    assert_eq!(command(&profile, "format"), ("cargo fmt --all --check", Source::Detected));
+    assert!(command(&profile, "lint").0.starts_with("cargo clippy"));
+}
+
+#[test]
+fn a_node_repo_uses_its_lockfiles_package_manager_and_only_scripts_that_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "package.json",
+        r#"{"scripts": {"test": "vitest", "prettier:check": "prettier -c ."}}"#,
+    );
+    write(dir.path(), "yarn.lock", "");
+
+    let profile = Profile::load(dir.path()).unwrap();
+
+    assert_eq!(command(&profile, "test").0, "yarn run test");
+    assert_eq!(command(&profile, "format").0, "yarn run prettier:check");
+    assert!(!profile.commands.contains_key("lint"));
+}
+
+#[test]
+fn a_go_repo_and_a_ruby_repo_are_detected() {
+    let go = tempfile::tempdir().unwrap();
+    write(go.path(), "go.mod", "module x\n");
+    assert_eq!(command(&Profile::load(go.path()).unwrap(), "test").0, "go test ./...");
+
+    let ruby = tempfile::tempdir().unwrap();
+    write(ruby.path(), "Gemfile", "");
+    write(ruby.path(), "spec/x_spec.rb", "");
+    write(ruby.path(), ".rubocop.yml", "");
+    let profile = Profile::load(ruby.path()).unwrap();
+    assert_eq!(command(&profile, "test").0, "bundle exec rspec");
+    assert_eq!(command(&profile, "lint").0, "bundle exec rubocop");
+}
+
+#[test]
+fn repo_config_overrides_detected_commands_and_adds_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "Cargo.toml", "[package]\nname = \"x\"\n");
+    write(
+        dir.path(),
+        ".ralph/config.toml",
+        "[commands]\ntest = \"cargo nextest run\"\ntypecheck = \"cargo check\"\n",
+    );
+
+    let profile = Profile::load(dir.path()).unwrap();
+
+    assert_eq!(command(&profile, "test"), ("cargo nextest run", Source::Config));
+    assert_eq!(command(&profile, "typecheck"), ("cargo check", Source::Config));
+    assert_eq!(command(&profile, "format").1, Source::Detected);
+}
+
+#[test]
+fn convention_files_are_picked_up_and_configured_ones_must_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "CLAUDE.md", "be nice");
+    write(dir.path(), "docs/style.md", "style");
+    write(dir.path(), ".ralph/config.toml", "[context]\nfiles = [\"docs/style.md\"]\n");
+
+    let profile = Profile::load(dir.path()).unwrap();
+    assert_eq!(profile.context_files, ["CLAUDE.md", "docs/style.md"]);
+
+    write(dir.path(), ".ralph/config.toml", "[context]\nfiles = [\"docs/missing.md\"]\n");
+    let err = Profile::load(dir.path()).unwrap_err();
+    assert!(err.to_string().contains("docs/missing.md"), "{err}");
+}
+
+#[test]
+fn a_mistyped_config_key_is_reported_with_the_file_name() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), ".ralph/config.toml", "[comands]\ntest = \"x\"\n");
+
+    let err = Profile::load(dir.path()).unwrap_err();
+
+    assert!(matches!(err, Error::Config { .. }));
+    assert!(err.to_string().contains("config.toml"), "{err}");
+    assert!(err.to_string().contains("comands"), "{err}");
+}
+
+#[test]
+fn a_repo_with_no_known_stack_has_an_empty_profile() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let profile = Profile::load(dir.path()).unwrap();
+
+    assert!(profile.commands.is_empty());
+    assert!(profile.stacks.is_empty());
+}

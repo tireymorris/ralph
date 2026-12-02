@@ -1,9 +1,11 @@
 pub mod command;
+pub mod config;
 pub mod engine;
 pub mod error;
 pub mod event;
 pub mod git;
 pub mod id;
+pub mod profile;
 pub mod runner;
 pub mod state;
 pub mod store;

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ralph_app::app::{App, Message};
-use ralph_core::command::CommandKind;
+use ralph_core::command::Capability;
 use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::runner::MockRunner;
 
@@ -103,8 +103,26 @@ fn existing_runs_are_listed_when_the_app_opens() {
 }
 
 #[test]
-fn every_engine_command_has_an_app_control() {
-    for kind in CommandKind::ALL {
-        let _control: Message = App::control_for(kind);
+fn the_repo_profile_is_shown_and_config_mistakes_are_reported() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    assert!(
+        app.profile_lines().contains(&"test: cargo test --workspace (detected)".to_owned()),
+        "{:?}",
+        app.profile_lines()
+    );
+
+    std::fs::create_dir_all(dir.path().join(".ralph")).unwrap();
+    std::fs::write(dir.path().join(".ralph/config.toml"), "[comands]\n").unwrap();
+    app.update(Message::Tick);
+
+    assert!(app.profile_lines()[0].contains("comands"), "{:?}", app.profile_lines());
+}
+
+#[test]
+fn every_engine_capability_has_a_place_in_the_app() {
+    for capability in Capability::ALL {
+        assert!(!App::surface_for(capability).is_empty());
     }
 }

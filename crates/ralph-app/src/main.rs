@@ -53,6 +53,11 @@ fn view(app: &App) -> Element<'_, Message> {
         list.push(button(label).width(Fill).style(style).on_press(Message::RunSelected(run.id)))
     });
 
+    let profile = app
+        .profile_lines()
+        .iter()
+        .fold(column![].spacing(2), |lines, line| lines.push(text(line.as_str()).size(12)));
+
     let timeline = app
         .timeline()
         .iter()
@@ -69,7 +74,9 @@ fn view(app: &App) -> Element<'_, Message> {
     }
     page = page.push(
         row![
-            scrollable(runs).width(320).height(Fill),
+            column![scrollable(runs).height(Fill), text("Repo profile").size(14), profile]
+                .spacing(8)
+                .width(320),
             column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()]
                 .spacing(8)
                 .width(Fill),

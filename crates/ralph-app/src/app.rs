@@ -1,4 +1,4 @@
-use ralph_core::command::{Command, CommandKind, Outcome};
+use ralph_core::command::{Capability, Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
 use ralph_core::state::RunSummary;
@@ -28,6 +28,7 @@ pub struct App {
     next_seq: u64,
     prompt: String,
     error: Option<String>,
+    profile_lines: Vec<String>,
 }
 
 impl App {
@@ -40,6 +41,7 @@ impl App {
             next_seq: 0,
             prompt: String::new(),
             error: None,
+            profile_lines: Vec::new(),
         };
         app.refresh();
         if let Some(latest) = app.runs.first().map(|run| run.id.clone()) {
@@ -48,10 +50,14 @@ impl App {
         app
     }
 
-    pub fn control_for(kind: CommandKind) -> Message {
-        match kind {
-            CommandKind::StartRun => Message::StartPressed,
-            CommandKind::CancelRun => Message::CancelPressed,
+    pub fn surface_for(capability: Capability) -> &'static str {
+        match capability {
+            Capability::StartRun => "prompt composer",
+            Capability::CancelRun => "cancel button",
+            Capability::ListRuns => "run list",
+            Capability::ShowRun => "run header",
+            Capability::WatchRun => "run timeline",
+            Capability::ShowProfile => "profile panel",
         }
     }
 
@@ -85,6 +91,10 @@ impl App {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub fn profile_lines(&self) -> &[String] {
+        &self.profile_lines
     }
 
     pub fn timeline(&self) -> &[String] {
@@ -134,6 +144,10 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        self.profile_lines = match self.engine.profile() {
+            Ok(profile) => profile.describe(),
+            Err(error) => vec![error.to_string()],
+        };
         match self.engine.runs() {
             Ok(runs) => self.runs = runs,
             Err(error) => self.error = Some(error.to_string()),

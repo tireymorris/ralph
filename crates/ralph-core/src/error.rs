@@ -20,6 +20,8 @@ pub enum Error {
     NoCommits { path: PathBuf },
     #[error("{command} failed: {message}")]
     Git { command: String, message: String },
+    #[error("{}: {message}", path.display())]
+    Config { path: PathBuf, message: String },
     #[error("timed out waiting for run {run}")]
     Timeout { run: RunId },
     #[error("could not start a worker for run {run}: {reason}")]

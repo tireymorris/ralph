@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
 use crate::git;
 use crate::id::RunId;
+use crate::profile::Profile;
 use crate::runner::Runner;
 use crate::state::{RunState, RunSummary};
 use crate::store::RunStore;
@@ -82,6 +83,10 @@ impl Engine {
             Command::StartRun { prompt } => self.start_run(prompt.trim()),
             Command::CancelRun { run } => self.cancel_run(run),
         }
+    }
+
+    pub fn profile(&self) -> Result<Profile> {
+        Profile::load(&self.repo)
     }
 
     pub fn runs(&self) -> Result<Vec<RunSummary>> {

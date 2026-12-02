@@ -114,3 +114,16 @@ fn an_unsupported_runner_fails_the_run_with_a_reason() {
     assert_eq!(shown["status"], "failed");
     assert!(shown["error"].as_str().unwrap().contains("not supported"));
 }
+
+#[test]
+fn the_repo_profile_is_shown_as_json_and_as_text() {
+    let repo = ralph_core::testkit::git_repo();
+    std::fs::write(repo.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+
+    let shown = json(&ralph(repo.path(), &[], &["--json", "profile", "show"]));
+    assert_eq!(shown["commands"]["test"]["run"], "cargo test --workspace");
+    assert_eq!(shown["commands"]["test"]["source"], "detected");
+
+    let text = ralph(repo.path(), &[], &["profile", "show"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("test: cargo test --workspace (detected)"));
+}

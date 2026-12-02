@@ -9,20 +9,31 @@ pub enum Command {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandKind {
+pub enum Capability {
     StartRun,
     CancelRun,
+    ListRuns,
+    ShowRun,
+    WatchRun,
+    ShowProfile,
 }
 
-impl CommandKind {
-    pub const ALL: [CommandKind; 2] = [CommandKind::StartRun, CommandKind::CancelRun];
+impl Capability {
+    pub const ALL: [Capability; 6] = [
+        Capability::StartRun,
+        Capability::CancelRun,
+        Capability::ListRuns,
+        Capability::ShowRun,
+        Capability::WatchRun,
+        Capability::ShowProfile,
+    ];
 }
 
 impl Command {
-    pub fn kind(&self) -> CommandKind {
+    pub fn capability(&self) -> Capability {
         match self {
-            Command::StartRun { .. } => CommandKind::StartRun,
-            Command::CancelRun { .. } => CommandKind::CancelRun,
+            Command::StartRun { .. } => Capability::StartRun,
+            Command::CancelRun { .. } => Capability::CancelRun,
         }
     }
 }
