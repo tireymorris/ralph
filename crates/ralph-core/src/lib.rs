@@ -3,6 +3,7 @@ pub mod config;
 pub mod engine;
 pub mod error;
 pub mod event;
+pub mod fragments;
 pub mod git;
 pub mod id;
 pub mod profile;

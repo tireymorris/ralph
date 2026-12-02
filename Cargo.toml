@@ -11,6 +11,7 @@ repository = "https://github.com/tireymorris/ralph"
 [workspace.dependencies]
 ralph-core = { path = "crates/ralph-core" }
 anyhow = "1"
+minijinja = { version = "2", features = ["loader"] }
 clap = { version = "4", features = ["derive"] }
 iced = { version = "0.14", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }

@@ -22,6 +22,8 @@ pub enum Error {
     Git { command: String, message: String },
     #[error("{}: {message}", path.display())]
     Config { path: PathBuf, message: String },
+    #[error("fragment {name}: {message}")]
+    Fragment { name: String, message: String },
     #[error("timed out waiting for run {run}")]
     Timeout { run: RunId },
     #[error("could not start a worker for run {run}: {reason}")]
