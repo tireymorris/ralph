@@ -1,3 +1,4 @@
+pub mod chrome;
 pub mod command;
 pub mod config;
 pub mod engine;

@@ -1,0 +1,108 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::time::Duration;
+
+use ralph_core::chrome::Chrome;
+use ralph_core::flow::{self, Browser, Target};
+
+const PAGE: &str = r#"<!doctype html>
+<html><body>
+<nav><a href="/about">About us</a></nav>
+<main>
+  <h1>Todos</h1>
+  <label for="title">Title</label> <input id="title">
+  <button onclick="setTimeout(() => { const li = document.createElement('li'); li.textContent = document.getElementById('title').value; document.querySelector('ul').append(li); }, 200)">Add</button>
+  <ul></ul>
+</main>
+<footer>served just now</footer>
+</body></html>"#;
+
+fn serve() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let about = String::from_utf8_lossy(&request[..read]).starts_with("GET /about");
+            let body = if about {
+                "<html><body><main>We make lists.</main></body></html>"
+            } else {
+                PAGE
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{address}")
+}
+
+fn chrome() -> Option<Chrome> {
+    let chrome = Chrome::find();
+    if chrome.is_none() {
+        eprintln!("skipped: Chrome is not installed");
+    }
+    chrome
+}
+
+#[test]
+fn a_flow_is_replayed_in_headless_chrome() {
+    let Some(chrome) = chrome() else { return };
+    let url = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let flow = flow::parse(
+        "todos",
+        r##"
+[[step]]
+visit = "/"
+[[step]]
+fill = "Title"
+value = "Buy milk"
+[[step]]
+click = "Add"
+[[step]]
+wait_for = "li"
+[[step]]
+snapshot = "list"
+selector = "ul"
+[[step]]
+click = "About us"
+[[step]]
+wait_for = "We make lists."
+[[step]]
+snapshot = "about"
+"##,
+    )
+    .unwrap();
+    let target = Target {
+        url: Some(&url),
+        dir: dir.path(),
+        vars: Vec::new(),
+    };
+
+    let replay = flow::replay(&flow, &target, &chrome);
+
+    assert_eq!(replay.failure, None);
+    let texts: Vec<&str> = replay.snapshots.iter().map(|snapshot| snapshot.text.trim()).collect();
+    assert_eq!(texts, ["Buy milk", "We make lists."]);
+}
+
+#[test]
+fn a_step_that_finds_nothing_says_what_it_looked_for() {
+    let Some(chrome) = chrome() else { return };
+    let url = serve();
+    let mut page = chrome.open().unwrap();
+    page.visit(&url).unwrap();
+
+    let click = page.click("Delete everything").unwrap_err();
+    let wait = page.wait_for("#missing", Duration::from_millis(300)).unwrap_err();
+
+    assert!(click.contains("Delete everything"), "{click}");
+    assert!(wait.contains("#missing") && wait.contains("0.3s"), "{wait}");
+}
