@@ -14,23 +14,34 @@ This gives you `ralph` (CLI, for agents and scripts) and `ralph-app` (desktop ap
 
 ## Use
 
+From the command line:
+
 ```bash
-ralph run start "add a thing"     # prints the run id; --auto skips questions and approvals,
+ralph start "add a thing"         # prints the run id; --auto skips questions and approvals,
                                   # --pause-per-slice waits after each slice
-ralph run watch <id>              # stream events; exit 0 completed, 1 failed, 2 waiting for you
-ralph run answer <id> "a" "b"     # answer its questions, in order
-ralph run approve <id>            # approve what it waits on
-ralph run revise <id> "..."       # or send it back with feedback
-ralph run steer <id> "..."        # note for a run underway; the agent restarts its step with it
-ralph run follow-up <id> "..."    # change a finished run (one more slice) or continue a stopped one
-ralph run list | show <id> | cancel <id>
-ralph run slices | prototype | flows | differences | demo <id>
+ralph watch <id>                  # stream events; exit 0 completed, 1 failed, 2 waiting for you
+ralph answer <id> "a" "b"         # answer its questions, in order
+ralph approve <id>                # approve what it waits on
+ralph revise <id> "..."           # or send it back with feedback
+ralph steer <id> "..."            # note for a run underway; the agent restarts its step with it
+ralph follow-up <id> "..."        # change a finished run (one more slice) or continue a stopped one
+ralph list | show <id> | cancel <id>
+ralph slices | prototype | flows | differences | demo <id>
 ralph profile show                # detected commands and convention files
 ralph pipeline show | env show | flow list | fragment list | fragment show <name>
-ralph-app [repo]                  # the same runs and settings, in a window
 ```
 
-`--repo <path>` picks the repository (default: current directory); `--json` prints machine-readable output.
+`--repo <path>` picks the repository (default: current directory); `--json` prints machine-readable output. `ralph help <command>` explains each command in detail.
+
+In the app, opened with `ralph app` or `ralph-app [repo]`:
+
+1. Type what to build at the top and press **Start run**. The two boxes run it without stopping for questions or approvals, or pause it after each slice.
+2. Pick a run in the sidebar. The chips show which phase it is in, and **Activity** is its live log.
+3. When Ralph needs you, a card appears. Answer its questions, or read what it wrote and press **Approve** or **Request changes**.
+4. Use the field under the chips to send a note to a run that is working (**Send note**) or to ask for a change to one that has finished (**Follow up**).
+5. Read the results in the panel on the right: slices, flow results, differences, the demo, screenshots and pull requests. Links open in your browser or the file's own app.
+
+The **Repository** tab shows the pipeline, environment, flows, detected profile and prompt fragments. The app and the CLI work on the same runs, so you can start in one and reply in the other.
 
 Agents run through Claude Code by default. `RALPH_RUNNER` or `runner` in the config picks another: one you define under `[runners]`, or `mock`.
 
