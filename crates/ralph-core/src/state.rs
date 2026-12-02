@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, Record};
@@ -38,6 +40,8 @@ pub struct RunState {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub error: Option<String>,
+    pub worktree: Option<PathBuf>,
+    pub branch: Option<String>,
     pub event_count: u64,
 }
 
@@ -53,6 +57,8 @@ impl RunState {
                         created_at_ms: record.at_ms,
                         updated_at_ms: record.at_ms,
                         error: None,
+                        worktree: None,
+                        branch: None,
                         event_count: 1,
                     });
                 }
@@ -69,6 +75,10 @@ impl RunState {
         match &record.event {
             Event::RunCreated { .. } | Event::Output { .. } => {}
             Event::RunStarted => self.status = Status::Running,
+            Event::WorktreeCreated { path, branch } => {
+                self.worktree = Some(path.clone());
+                self.branch = Some(branch.clone());
+            }
             Event::CancelRequested => self.status = Status::Cancelling,
             Event::RunCompleted => self.status = Status::Completed,
             Event::RunCancelled => self.status = Status::Cancelled,

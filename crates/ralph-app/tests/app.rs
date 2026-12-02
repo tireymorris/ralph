@@ -23,7 +23,7 @@ fn tick_until(app: &mut App, done: impl Fn(&App) -> bool) {
 
 #[test]
 fn starting_a_run_shows_its_output_and_final_status() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["hello from the runner"]));
 
     app.update(Message::PromptChanged("add a thing".into()));
@@ -44,7 +44,7 @@ fn starting_a_run_shows_its_output_and_final_status() {
 
 #[test]
 fn cancelling_the_selected_run_stops_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 2000)).delay(Duration::from_millis(5));
     let mut app = app(&dir, runner);
     app.update(Message::PromptChanged("long job".into()));
@@ -59,7 +59,7 @@ fn cancelling_the_selected_run_stops_it() {
 
 #[test]
 fn a_blank_prompt_shows_an_error_and_starts_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
 
     app.update(Message::StartPressed);
@@ -73,7 +73,7 @@ fn a_blank_prompt_shows_an_error_and_starts_nothing() {
 
 #[test]
 fn selecting_another_run_shows_that_runs_timeline() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
     for prompt in ["first", "second"] {
         app.update(Message::PromptChanged(prompt.into()));
@@ -90,7 +90,7 @@ fn selecting_another_run_shows_that_runs_timeline() {
 
 #[test]
 fn existing_runs_are_listed_when_the_app_opens() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let mut first = app(&dir, MockRunner::with_lines(["x"]));
     first.update(Message::PromptChanged("earlier".into()));
     first.update(Message::StartPressed);

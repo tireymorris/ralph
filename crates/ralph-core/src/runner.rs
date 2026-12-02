@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -9,6 +10,7 @@ pub enum RunnerError {
 }
 
 pub struct RunContext<'a> {
+    pub workdir: &'a Path,
     pub emit: &'a mut dyn FnMut(String),
     pub cancelled: &'a mut dyn FnMut() -> bool,
 }
@@ -22,6 +24,7 @@ pub struct MockRunner {
     lines: Vec<String>,
     delay: Duration,
     failure: Option<String>,
+    touch: Option<String>,
 }
 
 impl MockRunner {
@@ -37,6 +40,11 @@ impl MockRunner {
         self
     }
 
+    pub fn touching(mut self, file: impl Into<String>) -> Self {
+        self.touch = Some(file.into());
+        self
+    }
+
     pub fn failing(mut self, error: impl Into<String>) -> Self {
         self.failure = Some(error.into());
         self
@@ -45,6 +53,9 @@ impl MockRunner {
 
 impl Runner for MockRunner {
     fn run(&self, _prompt: &str, ctx: &mut RunContext<'_>) -> Result<(), RunnerError> {
+        if let Some(file) = &self.touch {
+            std::fs::write(ctx.workdir.join(file), "touched\n").map_err(|err| RunnerError::Failed(err.to_string()))?;
+        }
         for line in &self.lines {
             if (ctx.cancelled)() {
                 return Err(RunnerError::Cancelled);

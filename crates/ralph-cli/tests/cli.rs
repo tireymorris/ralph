@@ -35,7 +35,7 @@ fn start(repo: &Path, env: &[(&str, &str)], prompt: &str) -> String {
 
 #[test]
 fn an_agent_can_start_a_run_and_watch_it_complete() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = ralph_core::testkit::git_repo();
     let run = start(repo.path(), &[("RALPH_MOCK_LINES", "2")], "add a thing");
 
     let watched = ralph(repo.path(), &[], &["--json", "run", "watch", &run]);
@@ -45,7 +45,17 @@ fn an_agent_can_start_a_run_and_watch_it_complete() {
         .iter()
         .map(|e| e["type"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(types, ["run_created", "run_started", "output", "output", "run_completed"]);
+    assert_eq!(
+        types,
+        [
+            "run_created",
+            "run_started",
+            "worktree_created",
+            "output",
+            "output",
+            "run_completed"
+        ]
+    );
 
     let shown = json(&ralph(repo.path(), &[], &["--json", "run", "show", &run]));
     assert_eq!(shown["status"], "completed");
@@ -57,7 +67,7 @@ fn an_agent_can_start_a_run_and_watch_it_complete() {
 
 #[test]
 fn cancelling_a_run_stops_it_and_watch_reports_failure() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = ralph_core::testkit::git_repo();
     let slow = [("RALPH_MOCK_LINES", "2000"), ("RALPH_MOCK_DELAY_MS", "10")];
     let run = start(repo.path(), &slow, "long job");
 
@@ -73,7 +83,7 @@ fn cancelling_a_run_stops_it_and_watch_reports_failure() {
 
 #[test]
 fn a_person_gets_readable_output_without_json() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = ralph_core::testkit::git_repo();
     let run = start(repo.path(), &[("RALPH_MOCK_LINES", "1")], "say hi");
 
     let watched = ralph(repo.path(), &[], &["run", "watch", &run]);
@@ -85,7 +95,7 @@ fn a_person_gets_readable_output_without_json() {
 
 #[test]
 fn an_unknown_run_fails_with_a_clear_error() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = ralph_core::testkit::git_repo();
 
     let output = ralph(repo.path(), &[], &["run", "cancel", "0000-missing"]);
 
@@ -95,7 +105,7 @@ fn an_unknown_run_fails_with_a_clear_error() {
 
 #[test]
 fn an_unsupported_runner_fails_the_run_with_a_reason() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = ralph_core::testkit::git_repo();
     let run = start(repo.path(), &[("RALPH_RUNNER", "nope")], "x");
 
     ralph(repo.path(), &[], &["run", "watch", &run]);

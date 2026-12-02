@@ -2417,6 +2417,7 @@ dependencies = [
 name = "ralph-core"
 version = "2.0.0-alpha.0"
 dependencies = [
+ "ralph-core",
  "serde",
  "serde_json",
  "tempfile",

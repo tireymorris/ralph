@@ -30,7 +30,7 @@ fn events(engine: &Engine, run: &RunId) -> Vec<Event> {
 
 #[test]
 fn a_started_run_streams_runner_output_and_completes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["one", "two"]));
 
     let run = start(&engine, "add a thing");
@@ -38,8 +38,12 @@ fn a_started_run_streams_runner_output_and_completes() {
 
     assert_eq!(state.status, Status::Completed);
     assert_eq!(state.prompt, "add a thing");
+    let events: Vec<Event> = events(&engine, &run)
+        .into_iter()
+        .filter(|e| !matches!(e, Event::WorktreeCreated { .. }))
+        .collect();
     assert_eq!(
-        events(&engine, &run),
+        events,
         vec![
             Event::RunCreated {
                 prompt: "add a thing".into()
@@ -54,7 +58,7 @@ fn a_started_run_streams_runner_output_and_completes() {
 
 #[test]
 fn cancelling_a_running_run_stops_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 1000)).delay(Duration::from_millis(5));
     let engine = engine(&dir, runner);
 
@@ -71,7 +75,7 @@ fn cancelling_a_running_run_stops_it() {
 
 #[test]
 fn a_runner_failure_fails_the_run_with_its_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["partial"]).failing("boom"));
 
     let run = start(&engine, "doomed");
@@ -83,7 +87,7 @@ fn a_runner_failure_fails_the_run_with_its_error() {
 
 #[test]
 fn a_blank_prompt_is_rejected_and_creates_no_run() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["x"]));
 
     let err = engine.dispatch(Command::StartRun { prompt: "  ".into() }).unwrap_err();
@@ -94,7 +98,7 @@ fn a_blank_prompt_is_rejected_and_creates_no_run() {
 
 #[test]
 fn a_finished_run_cannot_be_cancelled() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["x"]));
     let run = start(&engine, "quick");
     engine.wait_until_finished(&run, WAIT).unwrap();
@@ -106,7 +110,7 @@ fn a_finished_run_cannot_be_cancelled() {
 
 #[test]
 fn runs_are_listed_newest_first() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["x"]));
     let first = start(&engine, "first");
     std::thread::sleep(Duration::from_millis(3));
@@ -119,7 +123,7 @@ fn runs_are_listed_newest_first() {
 
 #[test]
 fn an_unknown_run_is_reported_as_not_found() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["x"]));
     let missing: RunId = "0000-missing".parse().unwrap();
 
@@ -135,15 +139,15 @@ fn run_ids_that_could_escape_the_run_directory_are_rejected() {
 
 #[test]
 fn event_records_have_a_stable_json_shape_for_agents() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["hi"]));
     let run = start(&engine, "p");
     engine.wait_until_finished(&run, WAIT).unwrap();
 
-    let record = &engine.events(&run, 2).unwrap()[0];
+    let record = &engine.events(&run, 3).unwrap()[0];
     let json = serde_json::to_value(record).unwrap();
 
-    assert_eq!(json["seq"], 2);
+    assert_eq!(json["seq"], 3);
     assert_eq!(json["type"], "output");
     assert_eq!(json["text"], "hi");
     assert!(json["at_ms"].is_u64());

@@ -23,7 +23,7 @@ pub struct RunStore {
 impl RunStore {
     pub fn for_repo(repo: &Path) -> Self {
         Self {
-            root: repo.join(".ralph").join("runs"),
+            root: state_dir(repo).join("runs"),
         }
     }
 
@@ -105,6 +105,14 @@ impl RunStore {
             Err(Error::RunNotFound { run: id.clone() })
         }
     }
+}
+
+pub fn state_dir(repo: &Path) -> PathBuf {
+    repo.join(".ralph").join("state")
+}
+
+pub fn worktree_dir(repo: &Path, id: &RunId) -> PathBuf {
+    state_dir(repo).join("worktrees").join(id.as_str())
 }
 
 fn now_ms() -> u64 {

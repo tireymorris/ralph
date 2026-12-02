@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crate::command::{Command, Outcome};
 use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
+use crate::git;
 use crate::id::RunId;
 use crate::runner::Runner;
 use crate::state::{RunState, RunSummary};
@@ -44,9 +45,9 @@ impl ThreadSpawner {
 
 impl Spawner for ThreadSpawner {
     fn spawn(&self, repo: &Path, run: &RunId) -> std::result::Result<(), String> {
-        let (store, run, runner) = (RunStore::for_repo(repo), run.clone(), Arc::clone(&self.runner));
+        let (repo, run, runner) = (repo.to_owned(), run.clone(), Arc::clone(&self.runner));
         std::thread::spawn(move || {
-            let _ = worker::run(&store, &run, runner.as_ref());
+            let _ = worker::run(&repo, &run, runner.as_ref());
         });
         Ok(())
     }
@@ -116,6 +117,7 @@ impl Engine {
         if prompt.is_empty() {
             return Err(Error::EmptyPrompt);
         }
+        git::ensure_ready(&self.repo)?;
         let run = self.store.create_run(prompt)?;
         if let Err(reason) = self.spawner.spawn(&self.repo, &run) {
             self.store.append(

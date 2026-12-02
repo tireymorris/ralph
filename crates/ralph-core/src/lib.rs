@@ -2,8 +2,11 @@ pub mod command;
 pub mod engine;
 pub mod error;
 pub mod event;
+pub mod git;
 pub mod id;
 pub mod runner;
 pub mod state;
 pub mod store;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod worker;

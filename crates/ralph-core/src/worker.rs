@@ -1,17 +1,32 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::event::{Control, Event};
+use crate::git;
 use crate::id::RunId;
 use crate::runner::{self, RunContext, Runner, RunnerError};
-use crate::store::RunStore;
+use crate::store::{self, RunStore};
 
 pub const WORKER_ARG: &str = "__worker";
 
-pub fn run(store: &RunStore, id: &RunId, runner: &dyn Runner) -> Result<()> {
+pub fn run(repo: &Path, id: &RunId, runner: &dyn Runner) -> Result<()> {
+    let store = &RunStore::for_repo(repo);
     let prompt = store.state(id)?.prompt;
     store.append(id, Event::RunStarted)?;
+
+    let workdir = store::worktree_dir(repo, id);
+    let branch = format!("ralph/{id}");
+    if let Err(error) = git::add_worktree(repo, &workdir, &branch) {
+        return store.append(id, Event::RunFailed { error: error.to_string() });
+    }
+    store.append(
+        id,
+        Event::WorktreeCreated {
+            path: workdir.clone(),
+            branch,
+        },
+    )?;
 
     let mut cancel_seen = false;
     let mut emit = |text: String| {
@@ -27,6 +42,7 @@ pub fn run(store: &RunStore, id: &RunId, runner: &dyn Runner) -> Result<()> {
     let outcome = runner.run(
         &prompt,
         &mut RunContext {
+            workdir: &workdir,
             emit: &mut emit,
             cancelled: &mut cancelled,
         },
@@ -49,10 +65,9 @@ pub fn run_if_requested(args: impl IntoIterator<Item = OsString>) -> Option<i32>
     }
     let repo = PathBuf::from(args.next()?);
     let id: RunId = args.next()?.to_str()?.parse().ok()?;
-    let store = RunStore::for_repo(&repo);
     let result = match runner::from_env() {
-        Ok(runner) => run(&store, &id, runner.as_ref()),
-        Err(error) => store.append(&id, Event::RunFailed { error: error.to_string() }),
+        Ok(runner) => run(&repo, &id, runner.as_ref()),
+        Err(error) => RunStore::for_repo(&repo).append(&id, Event::RunFailed { error: error.to_string() }),
     };
     Some(if result.is_ok() { 0 } else { 1 })
 }

@@ -14,6 +14,12 @@ pub enum Error {
     RunFinished { run: RunId },
     #[error("invalid run id {value:?}: use letters, digits and dashes")]
     InvalidRunId { value: String },
+    #[error("{} is not a git repository", path.display())]
+    NotAGitRepo { path: PathBuf },
+    #[error("{} has no commits yet; commit something before starting a run", path.display())]
+    NoCommits { path: PathBuf },
+    #[error("{command} failed: {message}")]
+    Git { command: String, message: String },
     #[error("timed out waiting for run {run}")]
     Timeout { run: RunId },
     #[error("could not start a worker for run {run}: {reason}")]

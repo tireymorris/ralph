@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum Event {
     RunCreated { prompt: String },
     RunStarted,
+    WorktreeCreated { path: PathBuf, branch: String },
     Output { text: String },
     CancelRequested,
     RunCompleted,
@@ -32,6 +35,7 @@ impl Event {
         match self {
             Event::RunCreated { prompt } => format!("created: {prompt}"),
             Event::RunStarted => "started".into(),
+            Event::WorktreeCreated { path, branch } => format!("worktree {} on branch {branch}", path.display()),
             Event::Output { text } => text.clone(),
             Event::CancelRequested => "cancel requested".into(),
             Event::RunCompleted => "completed".into(),

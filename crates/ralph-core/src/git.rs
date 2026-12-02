@@ -1,0 +1,59 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::error::{Error, Result};
+
+const STATE_EXCLUDE: &str = ".ralph/state/";
+
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let failed = |message: String| Error::Git {
+        command: format!("git {}", args.join(" ")),
+        message,
+    };
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|err| failed(err.to_string()))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    }
+}
+
+pub fn ensure_ready(repo: &Path) -> Result<()> {
+    if git(repo, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+        return Err(Error::NotAGitRepo { path: repo.to_owned() });
+    }
+    if git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Err(Error::NoCommits { path: repo.to_owned() });
+    }
+    exclude_state(repo)
+}
+
+pub fn add_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
+    let path = path.to_string_lossy();
+    git(repo, &["worktree", "add", "--quiet", "-b", branch, &path, "HEAD"]).map(drop)
+}
+
+fn exclude_state(repo: &Path) -> Result<()> {
+    let common = PathBuf::from(git(repo, &["rev-parse", "--git-common-dir"])?);
+    let info = if common.is_absolute() { common } else { repo.join(common) }.join("info");
+    let exclude = info.join("exclude");
+    let current = fs::read_to_string(&exclude).unwrap_or_default();
+    if current.lines().any(|line| line.trim() == STATE_EXCLUDE) {
+        return Ok(());
+    }
+    fs::create_dir_all(&info).map_err(Error::io(&info))?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&exclude)
+        .map_err(Error::io(&exclude))?;
+    let separator = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
+    writeln!(file, "{separator}{STATE_EXCLUDE}").map_err(Error::io(&exclude))
+}
