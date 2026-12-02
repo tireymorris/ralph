@@ -5,7 +5,7 @@ use iced::widget::{
     Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_editor,
     text_input,
 };
-use iced::{Background, Border, Center, Color, ContentFit, Element, Fill, FillPortion, Font, Padding, Theme, theme};
+use iced::{Background, Border, Center, Color, ContentFit, Element, Fill, FillPortion, Font, Length, Padding, Theme, theme};
 use ralph_core::fragments::FragmentSource;
 use ralph_core::pipeline::RawPhase;
 use ralph_core::present;
@@ -30,8 +30,10 @@ const BAD: Color = Color::from_rgb8(0xF0, 0x61, 0x6D);
 
 const TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 const THUMB: (f32, f32) = (112.0, 70.0);
-const TRANSCRIPT_HEIGHT: f32 = 96.0;
+const TRANSCRIPT_HEIGHT: f32 = 72.0;
 const LONG_NOTE: usize = 24;
+const TOOL_CHARS: usize = 120;
+const COMPACT_ACTIVITY: f32 = 190.0;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
 const PAGE_WIDTH: f32 = 720.0;
@@ -301,12 +303,12 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         None => {}
     }
     let reviewing = matches!(app.waiting(), Some(Waiting::Approval { .. }));
-    if !reviewing {
+    if !asking {
         main = main.push(note_form(app));
     }
     let showing = match viewer(app).filter(|_| !reviewing) {
         Some(viewer) => {
-            main = main.push(card(column![heading("Demo"), viewer].spacing(10)).height(FillPortion(3)));
+            main = main.push(card(column![heading("Demo"), viewer].spacing(10)).height(Fill));
             true
         }
         None => false,
@@ -429,7 +431,7 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         .on_press(Message::ApprovePressed);
     let document = scroll(document).width(Fill).height(Fill);
     let body: Element<'_, Message> = match viewer(app) {
-        Some(viewer) => row![container(viewer).width(FillPortion(3)), container(document).width(FillPortion(2))]
+        Some(viewer) => row![container(viewer).width(FillPortion(1)), container(document).width(FillPortion(1))]
             .spacing(16)
             .height(Fill)
             .into(),
@@ -441,10 +443,7 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         row![feedback, revise, approve].spacing(8),
     ]
     .spacing(12);
-    card(content)
-        .height(FillPortion(3))
-        .style(|_| raised(Color { a: 0.55, ..WARN }))
-        .into()
+    card(content).height(Fill).style(|_| raised(Color { a: 0.55, ..WARN })).into()
 }
 
 struct Document;
@@ -485,7 +484,7 @@ fn attention<'a>(title: impl text::IntoFragment<'a>) -> Row<'a, Message> {
 fn activity(log: &[Entry], compact: bool) -> Element<'_, Message> {
     let entries = log.iter().fold(column![].spacing(5), |list, entry| list.push(entry_line(entry)));
     let feed = scroll(entries).width(Fill).height(Fill).anchor_bottom();
-    let height = if compact { FillPortion(2) } else { Fill };
+    let height = if compact { Length::Fixed(COMPACT_ACTIVITY) } else { Fill };
     card(column![heading("Activity"), feed].spacing(10)).height(height).into()
 }
 
@@ -499,12 +498,12 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
         Tone::Phase => container(text(entry.text.to_uppercase()).size(11).color(ACCENT))
             .padding(Padding::ZERO.top(8))
             .into(),
-        Tone::Plain if entry.text.starts_with("tool: ") => text(&entry.text["tool: ".len()..])
+        Tone::Plain if entry.text.starts_with("tool: ") => text(clipped(&entry.text["tool: ".len()..], TOOL_CHARS))
             .size(11)
             .font(Font::MONOSPACE)
             .color(FAINT)
             .into(),
-        Tone::Plain => text(entry.text.as_str()).size(13).color(INK).into(),
+        Tone::Plain => text(entry.text.replace("**", "").replace('`', "")).size(13).color(INK).into(),
         Tone::Quiet => text(entry.text.as_str()).size(12).color(FAINT).into(),
         Tone::Good => marked(GOOD, INK),
         Tone::Bad => marked(BAD, BAD),
@@ -571,7 +570,7 @@ fn viewer(app: &App) -> Option<Element<'_, Message>> {
         let thumbs = shots.into_iter().enumerate().map(|(index, shot)| {
             let edge = if index == selected { ACCENT } else { LINE };
             button(
-                container(image(shot.path).content_fit(ContentFit::Cover).width(THUMB.0).height(THUMB.1))
+                container(image(shot.path).content_fit(ContentFit::Contain).width(THUMB.0).height(THUMB.1))
                     .padding(2)
                     .style(move |_| well(edge)),
             )

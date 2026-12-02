@@ -51,6 +51,11 @@ impl Entry {
                 };
                 (tone, first_line())
             }
+            Event::DifferencesFound { differences, .. } if !differences.is_empty() => {
+                let count = differences.len();
+                let noun = if count == 1 { "difference" } else { "differences" };
+                (Tone::Quiet, format!("{count} {noun} between before and after the change"))
+            }
             Event::WorktreeCreated { branch, .. } => (Tone::Quiet, format!("working on branch {branch}")),
             Event::DemoRecorded { demo, failure: None, .. } => {
                 let video = if demo.video.is_some() { "a video and " } else { "" };
@@ -151,7 +156,7 @@ pub fn sections(state: &RunState) -> Vec<Section> {
         pull_requests(&state.pull_requests),
         differences(&state.differences),
         slices(&state.slices),
-        flows(&state.flows),
+        flows(&state.flows, state.setup.is_none()),
         demos(&state.demos),
     ];
     all.into_iter().filter(|section| !section.rows.is_empty()).collect()
@@ -193,7 +198,7 @@ pub fn slices(slices: &[SliceState]) -> Section {
     }
 }
 
-pub fn flows(flows: &[FlowState]) -> Section {
+pub fn flows(flows: &[FlowState], compared: bool) -> Section {
     let rows = flows.iter().map(|flow| {
         let count = flow.snapshots.len();
         let (tone, detail) = match &flow.failure {
@@ -209,7 +214,11 @@ pub fn flows(flows: &[FlowState]) -> Section {
         Row {
             tone: Some(tone),
             title: flow.flow.clone(),
-            note: format!("on the {}", flow.target),
+            note: if compared {
+                format!("on the {}", flow.target)
+            } else {
+                String::new()
+            },
             detail,
             links: vec![link("snapshots", &flow.dir.to_string_lossy())],
             ..Row::default()

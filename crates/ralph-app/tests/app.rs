@@ -388,9 +388,10 @@ fn differences_from_before_the_change_are_shown_and_accepted_in_the_app() {
     start(&mut app);
     tick_until(&mut app, waiting_for_approval);
 
-    assert!(section(&app, "Differences").text()[0].starts_with("files/listing (changed) [not sorted]\n"));
-    assert!(shows(&app, "files/listing") && shows(&app, "not sorted") && shows(&app, "+extra.txt"));
-    assert!(matches!(app.waiting(), Some(Waiting::Approval { content, .. }) if content.contains("+extra.txt")));
+    assert!(app.sections().iter().all(|section| section.title != "Differences"));
+    assert!(
+        matches!(app.waiting(), Some(Waiting::Approval { content, .. }) if content.contains("### files/listing") && content.contains("**Not sorted**") && content.contains("+extra.txt"))
+    );
 
     app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
@@ -697,6 +698,8 @@ fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
         seen.extend(shown(&app));
         app.update(Message::ApprovePressed);
     }
+    tick_until(&mut app, |app| app.waiting().is_none());
+    seen.extend(shown(&app));
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     seen.extend(shown(&app));
     app.update(Message::TabSelected(Tab::Repository));

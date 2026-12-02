@@ -114,7 +114,7 @@ fn a_difference_is_sorted_by_an_agent_and_waits_for_a_person() {
     assert_eq!(artifact, "differences");
     assert!(content.contains("files/listing") && content.contains("+extra.txt"), "{content}");
     assert!(
-        content.contains("intended") && content.contains("the task adds this file"),
+        content.contains("**Intended**") && content.contains("the task adds this file"),
         "{content}"
     );
     assert_eq!(state.differences.len(), 1);

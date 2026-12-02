@@ -163,9 +163,17 @@ pub fn listing(differences: &[Difference]) -> String {
 }
 
 pub fn report(sorted: &[Sorted]) -> String {
-    let sections = sorted
-        .iter()
-        .map(|sorted| format!("## {}\n\n```diff\n{}```", sorted.describe(), sorted.difference.diff));
+    let sections = sorted.iter().map(|sorted| {
+        let status = sorted.status();
+        let label = status[..1].to_uppercase() + &status[1..];
+        format!(
+            "### {}\n\n**{label}** ({}). {}\n\n```diff\n{}```",
+            sorted.difference.name(),
+            sorted.difference.kind.label(),
+            sorted.reason,
+            sorted.difference.diff
+        )
+    });
     sections.collect::<Vec<_>>().join("\n\n")
 }
 

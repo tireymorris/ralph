@@ -602,7 +602,10 @@ impl App {
     }
 
     pub fn sections(&self) -> Vec<Section> {
-        self.selected_state().map(present::sections).unwrap_or_default()
+        let reviewing = matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "differences");
+        let mut sections = self.selected_state().map(present::sections).unwrap_or_default();
+        sections.retain(|section| !(reviewing && section.title == "Differences"));
+        sections
     }
 
     pub fn selected_state(&self) -> Option<&RunState> {
