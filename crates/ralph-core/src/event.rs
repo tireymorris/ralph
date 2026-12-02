@@ -11,6 +11,8 @@ pub enum Event {
         prompt: String,
         #[serde(default)]
         auto: bool,
+        #[serde(default)]
+        pause: bool,
     },
     RunStarted,
     WorktreeCreated {
@@ -42,6 +44,14 @@ pub enum Event {
     SlicesPlanned {
         phase: String,
         slices: Vec<Slice>,
+    },
+    SliceStarted {
+        index: u32,
+        name: String,
+        branch: String,
+    },
+    SliceCompleted {
+        index: u32,
     },
     ReviewFinished {
         phase: String,
@@ -142,6 +152,8 @@ impl Event {
                 format!("review round {round}: {} to address\n{}", findings.len(), listed.join("\n"))
             }
             Event::SlicesPlanned { slices, .. } => format!("planned {} slices:\n{}", slices.len(), slice::describe(slices)),
+            Event::SliceStarted { index, name, branch } => format!("slice {index} started: {name} (branch {branch})"),
+            Event::SliceCompleted { index } => format!("slice {index} completed"),
             Event::PullRequestOpened { url } => format!("pull request opened: {url}"),
             Event::RecoveryStarted {
                 command,

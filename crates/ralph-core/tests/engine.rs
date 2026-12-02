@@ -22,6 +22,7 @@ fn start(engine: &Engine, prompt: &str) -> RunId {
         .dispatch(Command::StartRun {
             prompt: prompt.into(),
             auto: true,
+            pause: false,
         })
         .unwrap()
     {
@@ -48,6 +49,7 @@ fn a_started_run_streams_runner_output_and_completes() {
     let created = Event::RunCreated {
         prompt: "add a thing".into(),
         auto: true,
+        pause: false,
     };
     assert_eq!(events[..2], [created, Event::RunStarted]);
     assert_eq!(events.last(), Some(&Event::RunCompleted));
@@ -96,6 +98,7 @@ fn a_blank_prompt_is_rejected_and_creates_no_run() {
         .dispatch(Command::StartRun {
             prompt: "  ".into(),
             auto: true,
+            pause: false,
         })
         .unwrap_err();
 

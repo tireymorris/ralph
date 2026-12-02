@@ -60,6 +60,7 @@ fn start(engine: &Engine) -> RunId {
     let command = Command::StartRun {
         prompt: "add a thing".into(),
         auto: true,
+        pause: false,
     };
     let Outcome::RunStarted { run } = engine.dispatch(command).unwrap() else {
         panic!()

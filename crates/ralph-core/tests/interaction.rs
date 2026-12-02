@@ -26,6 +26,7 @@ fn start(engine: &Engine, auto: bool) -> RunId {
         .dispatch(Command::StartRun {
             prompt: "add a thing".into(),
             auto,
+            pause: false,
         })
         .unwrap()
     else {

@@ -34,6 +34,7 @@ fn start(engine: &Engine, auto: bool) -> RunId {
     let command = Command::StartRun {
         prompt: "add a thing".into(),
         auto,
+        pause: false,
     };
     let Outcome::RunStarted { run } = engine.dispatch(command).unwrap() else {
         panic!()
@@ -92,10 +93,10 @@ fn approved_slices_are_recorded_on_the_run_and_given_to_the_implementation() {
     let state = engine.wait_until_finished(&run, WAIT).unwrap();
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
-    let names: Vec<&str> = state.slices.iter().map(|slice| slice.name.as_str()).collect();
+    let names: Vec<&str> = state.slices.iter().map(|state| state.slice.name.as_str()).collect();
     assert_eq!(names, ["Show the total", "Apply a discount"]);
     assert_eq!(
-        state.slices[1],
+        state.slices[1].slice,
         Slice {
             name: "Apply a discount".into(),
             outcome: "A shopper with a code pays less.".into(),

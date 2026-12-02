@@ -223,7 +223,7 @@ fn a_design_can_be_sent_back_and_then_approved_in_the_app() {
     app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
     assert_eq!(app.waiting(), None);
-    assert_eq!(app.slice_lines(), ["1. Mock slice: The mock outcome."]);
+    assert_eq!(app.slice_lines(), ["1. Mock slice (built): The mock outcome."]);
 }
 
 #[test]
@@ -237,4 +237,20 @@ fn requesting_changes_without_saying_what_keeps_the_run_waiting() {
 
     assert_eq!(app.error(), Some("say what should change"));
     assert!(waiting_for_approval(&app));
+}
+
+#[test]
+fn a_run_started_with_the_pause_box_ticked_waits_between_slices() {
+    let dir = ralph_core::testkit::git_repo();
+    let two = "[[slice]]\nname = \"One\"\noutcome = \"First.\"\ntests = [\"a\"]\n\n[[slice]]\nname = \"Two\"\noutcome = \"Second.\"\ntests = [\"b\"]\n";
+    let mut app = app(&dir, MockRunner::with_lines(["x"]).writing("slices", two).committing());
+    app.update(Message::PauseToggled(true));
+    start(&mut app);
+
+    tick_until(&mut app, waiting_for_approval);
+    assert_eq!(app.slice_lines(), ["1. One (building): First.", "2. Two (pending): Second."]);
+
+    app.update(Message::ApprovePressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    assert_eq!(app.slice_lines(), ["1. One (built): First.", "2. Two (built): Second."]);
 }

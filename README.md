@@ -21,6 +21,7 @@ Each run is a detached worker process that appends to `.ralph/state/runs/<id>/ev
 ```bash
 ralph run start "add a thing"   # start a run and print its id
 ralph run start --auto "..."    # same, without stopping for questions or approvals
+ralph run start --pause-per-slice "..."   # wait for approval after each slice
 ralph run watch <id>            # stream events; exit 0 completed, 1 failed, 2 waiting for a reply
 ralph run answer <id> "a" "b"   # answer the run's questions, in order
 ralph run approve <id>          # approve the design, or the pull request before it is pushed
@@ -47,6 +48,8 @@ Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touc
 1. `clarify`: an agent reads the code and writes down questions only a person can answer. The run waits for the answers (it moves on by itself when there are none).
 2. `design`: an agent writes the design: outcome, architecture, program design, alternatives, risks, test strategy, and whether the change has a user interface. Ralph sends a design with a missing part straight back to the agent. The run then waits until you approve it or send it back with feedback, as many times as you like.
 3. `slices`: an agent splits the approved design into vertical slices, each with one outcome a user or caller could notice and the tests that prove it. Ralph sends an unusable list back to the agent, then waits for you to approve the list or send it back.
+Steps 4 to 9 run once for each slice. Every slice is built on its own branch, `ralph/<id>-<n>-<name>`, stacked on the slice before it, and its review looks only at that slice's changes. With `--pause-per-slice` the run waits after each slice but the last: approve to go on, or send the slice back with feedback to have it reworked.
+
 4. `tests`: an agent writes the tests for the change and nothing else.
 5. `red`: Ralph runs the test command and requires it to fail, which proves the tests test something. If it passes, the tests go back to the agent. This gate is skipped when the agent found nothing to test and changed nothing.
 6. `implement`: an agent makes the change, following the answers and the approved design, until the tests pass.
@@ -101,6 +104,7 @@ prompt = "slices"
 name = "tests"
 kind = "agent"
 prompt = "write-tests"
+per_slice = true                # run once for each slice; such phases must sit together
 
 [[pipeline]]
 name = "red"
@@ -149,6 +153,7 @@ Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md`
 | `artifact_path` | where this phase must write what it `produces` (or its questions) |
 | `artifacts.<name>` | what earlier phases produced; an `ask` phase stores its questions and answers under its own name |
 | `base`, `branch` | the commit the run started from and the run's branch |
+| `slice` | in a `per_slice` phase: `index`, `total`, `name`, `outcome`, `tests`, and `feedback` when the slice was sent back |
 | `feedback` | the reviewer's feedback when a design or a pull request description is sent back |
 | `failure` | in a gate's `fix` fragment: the `command` name, the command line it `run`, and its `output` |
 

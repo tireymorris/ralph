@@ -51,6 +51,17 @@ pub fn push(dir: &Path, remote: &str, branch: &str) -> Result<()> {
     git(dir, &["push", "--quiet", "--set-upstream", remote, branch]).map(drop)
 }
 
+pub fn switch_to_new_branch(dir: &Path, branch: &str) -> Result<()> {
+    git(dir, &["switch", "--quiet", "--create", branch]).map(drop)
+}
+
+pub fn summary_since(dir: &Path, base: &str) -> Result<String> {
+    let range = format!("{base}..HEAD");
+    let commits = git(dir, &["log", "--oneline", "--reverse", &range])?;
+    let files = git(dir, &["diff", "--stat", &range])?;
+    Ok(format!("{commits}\n\n{files}").trim().to_owned())
+}
+
 pub fn snapshot(dir: &Path) -> Result<String> {
     Ok(format!(
         "{}\n{}",

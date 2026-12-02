@@ -26,6 +26,7 @@ fn run_to_end(repo: &Path, runner: &MockRunner) -> (RunState, Vec<Event>) {
     let command = Command::StartRun {
         prompt: "add a thing".into(),
         auto: true,
+        pause: false,
     };
     let Outcome::RunStarted { run } = engine.dispatch(command).unwrap() else {
         panic!()

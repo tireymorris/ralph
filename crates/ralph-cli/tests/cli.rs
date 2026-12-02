@@ -247,3 +247,26 @@ fn a_runs_slices_are_listed_as_json_and_as_text() {
     assert_eq!(listed[0]["tests"][0], "a mock behaviour");
     assert!(String::from_utf8_lossy(&text.stdout).contains("1. Mock slice"));
 }
+
+#[test]
+fn a_run_can_pause_after_each_slice() {
+    let repo = ralph_core::testkit::git_repo();
+    let slices = "[[slice]]\nname = \"One\"\noutcome = \"First.\"\ntests = [\"a\"]\n\n[[slice]]\nname = \"Two\"\noutcome = \"Second.\"\ntests = [\"b\"]\n";
+    let env = [("RALPH_MOCK_SLICES", slices)];
+    let run = start_with(
+        repo.path(),
+        &env,
+        &["--json", "run", "start", "--auto", "--pause-per-slice", "add a thing"],
+    );
+
+    let (code, last) = watch(repo.path(), &run);
+    let listed = String::from_utf8_lossy(&ralph(repo.path(), &[], &["run", "slices", &run]).stdout).into_owned();
+
+    assert_eq!((code, last["artifact"].as_str()), (Some(2), Some("slice 1, One")));
+    assert!(listed.contains(&format!("1. One [building on ralph/{run}-1-one]")), "{listed}");
+    assert!(listed.contains("2. Two [pending]"), "{listed}");
+
+    ralph(repo.path(), &[], &["run", "approve", &run]);
+    let (code, _) = watch(repo.path(), &run);
+    assert_eq!(code, Some(0));
+}

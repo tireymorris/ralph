@@ -339,8 +339,11 @@ fn mock_from_env() -> MockRunner {
     let lines = number("RALPH_MOCK_LINES", 3);
     let runner = MockRunner::with_lines((1..=lines).map(|n| format!("mock output {n}")))
         .delay(Duration::from_millis(number("RALPH_MOCK_DELAY_MS", 0)));
-    match std::env::var("RALPH_MOCK_QUESTIONS") {
-        Ok(questions) => runner.writing("clarify-questions", questions),
-        Err(_) => runner,
-    }
+    let scripted = [("RALPH_MOCK_QUESTIONS", "clarify-questions"), ("RALPH_MOCK_SLICES", "slices")];
+    scripted
+        .into_iter()
+        .fold(runner.committing(), |runner, (variable, artifact)| match std::env::var(variable) {
+            Ok(text) => runner.writing(artifact, text),
+            Err(_) => runner,
+        })
 }

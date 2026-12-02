@@ -95,7 +95,7 @@ impl Engine {
 
     pub fn dispatch(&self, command: Command) -> Result<Outcome> {
         match command {
-            Command::StartRun { prompt, auto } => self.start_run(prompt.trim(), auto),
+            Command::StartRun { prompt, auto, pause } => self.start_run(prompt.trim(), auto, pause),
             Command::CancelRun { run } => self.cancel_run(run),
             Command::AnswerQuestions { run, answers } => {
                 let state = self.store.state(&run)?;
@@ -194,13 +194,13 @@ impl Engine {
             .map_err(|_| Error::WorkerUnresponsive { run: run.clone() })
     }
 
-    fn start_run(&self, prompt: &str, auto: bool) -> Result<Outcome> {
+    fn start_run(&self, prompt: &str, auto: bool, pause: bool) -> Result<Outcome> {
         if prompt.is_empty() {
             return Err(Error::EmptyPrompt);
         }
         git::ensure_ready(&self.workspace.repo)?;
         self.workspace.setup()?;
-        let run = self.store.create_run(prompt, auto)?;
+        let run = self.store.create_run(prompt, auto, pause)?;
         if let Err(reason) = self.spawner.spawn(&self.workspace, &run) {
             self.store.append(
                 &run,

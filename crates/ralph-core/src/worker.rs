@@ -14,11 +14,11 @@ use crate::event::{Control, Event, Expect};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::{Gate, PULL_REQUEST, PhaseKind, Publish, SLICES};
+use crate::pipeline::{Gate, PULL_REQUEST, Phase, PhaseKind, Publish, SLICES};
 use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
-use crate::slice;
+use crate::slice::{self, Slice};
 use crate::state::RunState;
 use crate::store::{self, RunStore};
 use crate::workspace::{Setup, Workspace};
@@ -28,6 +28,8 @@ const CHECK_POLL: Duration = Duration::from_millis(50);
 const OUTPUT_TAIL_LINES: usize = 40;
 const COMPLETION_ATTEMPTS: u32 = 2;
 const SLICES_FILE: &str = "slices.toml";
+const SLICE_PAUSE: &str = "slice";
+const SLUG_CHARS: usize = 40;
 
 enum Stop {
     Cancelled,
@@ -78,7 +80,17 @@ struct Brief<'a> {
     phase: &'a str,
     workdir: &'a Path,
     base: &'a str,
+    run_base: &'a str,
     branch: &'a str,
+    turn: Option<&'a SliceTurn<'a>>,
+}
+
+struct SliceTurn<'a> {
+    index: u32,
+    total: usize,
+    slice: &'a Slice,
+    base: String,
+    feedback: Option<String>,
 }
 
 impl Brief<'_> {
@@ -92,6 +104,14 @@ impl Brief<'_> {
             "artifact_path": artifact_path,
             "artifacts": artifacts,
             "feedback": feedback,
+            "slice": self.turn.map(|turn| json!({
+                "index": turn.index,
+                "total": turn.total,
+                "name": turn.slice.name,
+                "outcome": turn.slice.outcome,
+                "tests": turn.slice.tests,
+                "feedback": turn.feedback,
+            })),
             "failure": failure.map(|failure| json!({ "command": failure.command, "run": failure.run, "output": failure.output })),
         })
     }
@@ -99,9 +119,23 @@ impl Brief<'_> {
 
 type Artifacts = BTreeMap<String, String>;
 
+struct Session {
+    prompt: String,
+    auto: bool,
+    pause: bool,
+    profile: Profile,
+    fragments: Fragments,
+    workdir: PathBuf,
+    base: String,
+    branch: String,
+    artifacts: Artifacts,
+    slices: Vec<Slice>,
+    changed: bool,
+}
+
 impl Worker<'_> {
     fn execute(&self) -> std::result::Result<(), Stop> {
-        let RunState { prompt, auto, .. } = self.store.state(self.id)?;
+        let RunState { prompt, auto, pause, .. } = self.store.state(self.id)?;
         self.emit(Event::RunStarted)?;
         let Setup {
             profile,
@@ -119,53 +153,140 @@ impl Worker<'_> {
             base: base.clone(),
         })?;
 
-        let mut artifacts = Artifacts::new();
-        let mut changed = false;
-        for phase in &pipeline.phases {
-            if self.cancelled() {
-                return Err(Stop::Cancelled);
-            }
-            self.emit(Event::PhaseStarted {
-                phase: phase.name.clone(),
-                kind: phase.kind.label().to_owned(),
-            })?;
-            let brief = Brief {
-                prompt: &prompt,
-                profile: &profile,
-                fragments: &fragments,
-                phase: &phase.name,
-                workdir: &workdir,
-                base: &base,
-                branch: &branch,
+        let mut session = Session {
+            prompt,
+            auto,
+            pause,
+            profile,
+            fragments,
+            workdir,
+            base,
+            branch,
+            artifacts: Artifacts::new(),
+            slices: Vec::new(),
+            changed: false,
+        };
+        let mut rest = pipeline.phases.as_slice();
+        while let Some(phase) = rest.first() {
+            let group = if phase.per_slice {
+                rest.iter().take_while(|phase| phase.per_slice).count()
+            } else {
+                1
             };
-            let before = git::snapshot(&workdir)?;
-            match &phase.kind {
-                PhaseKind::Agent {
-                    prompt: fragment,
-                    produces,
-                    requires,
-                    approve,
-                } => self.agent_phase(&brief, fragment, produces.as_deref(), requires, *approve && !auto, &mut artifacts)?,
-                PhaseKind::Review {
-                    prompt: fragment,
-                    fix,
-                    rounds,
-                } => self.review_phase(&brief, fragment, fix, *rounds, &mut artifacts)?,
-                PhaseKind::Slices { prompt: fragment, approve } => {
-                    self.slices_phase(&brief, fragment, *approve && !auto, &mut artifacts)?
-                }
-                PhaseKind::Publish(publish) => self.publish_phase(&brief, publish, &mut artifacts)?,
-                PhaseKind::Ask { .. } if auto => self.note("skipped: this run does not stop for questions")?,
-                PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, &mut artifacts)?,
-                PhaseKind::Gate(gate) if gate.when_changed && !changed => self.note("skipped: the phase before changed nothing")?,
-                PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, &artifacts)?,
+            let (now, later) = rest.split_at(group);
+            if phase.per_slice {
+                self.build_slices(&mut session, now)?;
+            } else {
+                self.run_phase(&mut session, phase, None)?;
             }
-            if !matches!(phase.kind, PhaseKind::Gate(_)) {
-                changed = git::snapshot(&workdir)? != before;
-            }
-            self.emit(Event::PhaseCompleted { phase: phase.name.clone() })?;
+            rest = later;
         }
         Ok(())
+    }
+
+    fn build_slices(&self, session: &mut Session, phases: &[Phase]) -> std::result::Result<(), Stop> {
+        let slices = session.slices.clone();
+        let total = slices.len();
+        for (position, slice) in slices.iter().enumerate() {
+            let index = position as u32 + 1;
+            let branch = format!("ralph/{}-{index}-{}", self.id, slug(&slice.name));
+            git::switch_to_new_branch(&session.workdir, &branch)?;
+            session.branch.clone_from(&branch);
+            let mut turn = SliceTurn {
+                index,
+                total,
+                slice,
+                base: git::head(&session.workdir)?,
+                feedback: None,
+            };
+            self.emit(Event::SliceStarted {
+                index,
+                name: slice.name.clone(),
+                branch,
+            })?;
+            loop {
+                for phase in phases {
+                    self.run_phase(session, phase, Some(&turn))?;
+                }
+                if !session.pause || position + 1 == total {
+                    break;
+                }
+                let artifact = format!("slice {index}, {}", slice.name);
+                let mark = self.store.controls(self.id)?.len();
+                self.emit(Event::ApprovalRequested {
+                    phase: SLICE_PAUSE.to_owned(),
+                    artifact: artifact.clone(),
+                    content: git::summary_since(&session.workdir, &turn.base)?,
+                })?;
+                match self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? {
+                    Control::Revise { feedback } => {
+                        self.emit(Event::RevisionRequested {
+                            phase: SLICE_PAUSE.to_owned(),
+                            feedback: feedback.clone(),
+                        })?;
+                        turn.feedback = Some(feedback);
+                    }
+                    _ => {
+                        self.emit(Event::Approved {
+                            phase: SLICE_PAUSE.to_owned(),
+                            artifact,
+                        })?;
+                        break;
+                    }
+                }
+            }
+            self.emit(Event::SliceCompleted { index })?;
+        }
+        Ok(())
+    }
+
+    fn run_phase(&self, session: &mut Session, phase: &Phase, turn: Option<&SliceTurn<'_>>) -> std::result::Result<(), Stop> {
+        if self.cancelled() {
+            return Err(Stop::Cancelled);
+        }
+        self.emit(Event::PhaseStarted {
+            phase: phase.name.clone(),
+            kind: phase.kind.label().to_owned(),
+        })?;
+        let auto = session.auto;
+        let brief = Brief {
+            prompt: &session.prompt,
+            profile: &session.profile,
+            fragments: &session.fragments,
+            phase: &phase.name,
+            workdir: &session.workdir,
+            base: turn.map_or(&session.base, |turn| &turn.base),
+            run_base: &session.base,
+            branch: &session.branch,
+            turn,
+        };
+        let artifacts = &mut session.artifacts;
+        let before = git::snapshot(brief.workdir)?;
+        match &phase.kind {
+            PhaseKind::Agent {
+                prompt: fragment,
+                produces,
+                requires,
+                approve,
+            } => self.agent_phase(&brief, fragment, produces.as_deref(), requires, *approve && !auto, artifacts)?,
+            PhaseKind::Review {
+                prompt: fragment,
+                fix,
+                rounds,
+            } => self.review_phase(&brief, fragment, fix, *rounds, artifacts)?,
+            PhaseKind::Slices { prompt: fragment, approve } => {
+                session.slices = self.slices_phase(&brief, fragment, *approve && !auto, artifacts)?;
+            }
+            PhaseKind::Publish(publish) => self.publish_phase(&brief, publish, artifacts)?,
+            PhaseKind::Ask { .. } if auto => self.note("skipped: this run does not stop for questions")?,
+            PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, artifacts)?,
+            PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
+            PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, artifacts)?,
+        }
+        if !matches!(phase.kind, PhaseKind::Gate(_)) {
+            session.changed = git::snapshot(&session.workdir)? != before;
+        }
+        Ok(self.emit(Event::PhaseCompleted { phase: phase.name.clone() })?)
     }
 
     fn agent_phase(
@@ -311,7 +432,13 @@ impl Worker<'_> {
         })
     }
 
-    fn slices_phase(&self, brief: &Brief<'_>, fragment: &str, approve: bool, artifacts: &mut Artifacts) -> std::result::Result<(), Stop> {
+    fn slices_phase(
+        &self,
+        brief: &Brief<'_>,
+        fragment: &str,
+        approve: bool,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<Vec<Slice>, Stop> {
         let mut feedback: Option<String> = None;
         let mut completions = 0;
         loop {
@@ -359,10 +486,11 @@ impl Worker<'_> {
                     artifact: SLICES.to_owned(),
                 })?;
             }
-            return Ok(self.emit(Event::SlicesPlanned {
+            self.emit(Event::SlicesPlanned {
                 phase: brief.phase.to_owned(),
-                slices,
-            })?);
+                slices: slices.clone(),
+            })?;
+            return Ok(slices);
         }
     }
 
@@ -399,7 +527,7 @@ impl Worker<'_> {
         if !git::has_remote(brief.workdir, remote) {
             return self.note(&format!("skipped: this repository has no remote named {remote}"));
         }
-        if !git::has_commits_since(brief.workdir, brief.base)? {
+        if !git::has_commits_since(brief.workdir, brief.run_base)? {
             return self.note("skipped: there are no commits to publish");
         }
         let Some((program, args)) = publish.command.split_first() else {
@@ -537,6 +665,16 @@ impl Worker<'_> {
         }
         self.cancel_seen.get()
     }
+}
+
+fn slug(name: &str) -> String {
+    let dashed: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let words: Vec<&str> = dashed.split('-').filter(|word| !word.is_empty()).collect();
+    let slug: String = words.join("-").chars().take(SLUG_CHARS).collect();
+    slug.trim_end_matches('-').to_owned()
 }
 
 fn missing_parts<'a>(content: &str, requires: &'a [String]) -> Vec<&'a str> {

@@ -7,6 +7,7 @@ use ralph_core::state::{RunSummary, Waiting};
 pub enum Message {
     PromptChanged(String),
     AutoToggled(bool),
+    PauseToggled(bool),
     StartPressed,
     CancelPressed,
     AnswerChanged(usize, String),
@@ -35,6 +36,7 @@ pub struct App {
     next_seq: u64,
     prompt: String,
     auto: bool,
+    pause: bool,
     answers: Vec<String>,
     feedback: String,
     error: Option<String>,
@@ -54,6 +56,7 @@ impl App {
             next_seq: 0,
             prompt: String::new(),
             auto: false,
+            pause: false,
             answers: Vec::new(),
             feedback: String::new(),
             error: None,
@@ -97,12 +100,14 @@ impl App {
                 if let Some(Outcome::RunStarted { run }) = self.dispatch(Command::StartRun {
                     prompt: self.prompt.clone(),
                     auto: self.auto,
+                    pause: self.pause,
                 }) {
                     self.prompt.clear();
                     self.select(run);
                 }
             }
             Message::AutoToggled(auto) => self.auto = auto,
+            Message::PauseToggled(pause) => self.pause = pause,
             Message::AnswerChanged(index, answer) => {
                 if let Some(slot) = self.answers.get_mut(index) {
                     *slot = answer;
@@ -154,6 +159,10 @@ impl App {
 
     pub fn auto(&self) -> bool {
         self.auto
+    }
+
+    pub fn pause(&self) -> bool {
+        self.pause
     }
 
     pub fn waiting(&self) -> Option<&Waiting> {
@@ -213,7 +222,10 @@ impl App {
         slices
             .iter()
             .enumerate()
-            .map(|(index, slice)| format!("{}. {}: {}", index + 1, slice.name, slice.outcome))
+            .map(|(index, state)| {
+                let (slice, status) = (&state.slice, state.status.label());
+                format!("{}. {} ({status}): {}", index + 1, slice.name, slice.outcome)
+            })
             .collect()
     }
 

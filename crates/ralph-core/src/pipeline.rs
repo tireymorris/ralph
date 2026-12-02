@@ -23,6 +23,7 @@ const DEFAULT_ROUNDS: u32 = 2;
 const DEFAULT_REMOTE: &str = "origin";
 pub const PULL_REQUEST: &str = "pull-request";
 pub const SLICES: &str = "slices";
+const PER_SLICE: [&str; 6] = ["tests", "red", "implement", "checks", "review", "recheck"];
 const DEFAULT_PUBLISH_COMMAND: [&str; 10] = [
     "gh",
     "pr",
@@ -58,11 +59,14 @@ pub struct RawPhase {
     pub rounds: Option<u32>,
     pub remote: Option<String>,
     pub command: Option<Vec<String>>,
+    pub per_slice: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Phase {
     pub name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub per_slice: bool,
     #[serde(flatten)]
     pub kind: PhaseKind,
 }
@@ -296,7 +300,30 @@ impl Pipeline {
                     )));
                 }
             };
-            phases.push(Phase { name: name.clone(), kind });
+            let per_slice = phase.per_slice.unwrap_or(false);
+            if per_slice {
+                if !matches!(
+                    kind,
+                    PhaseKind::Agent { produces: None, .. } | PhaseKind::Gate(_) | PhaseKind::Review { .. }
+                ) {
+                    return Err(invalid(format!(
+                        "phase {name:?}: this phase cannot run once per slice; only agent phases that produce nothing, gates and reviews can"
+                    )));
+                }
+                if !artifacts.contains(SLICES) {
+                    return Err(invalid(format!("phase {name:?}: `per_slice` needs a `slices` phase before it")));
+                }
+                if phases.iter().any(|earlier: &Phase| earlier.per_slice) && phases.last().is_some_and(|last| !last.per_slice) {
+                    return Err(invalid(format!(
+                        "phase {name:?}: phases with `per_slice` must come one after another"
+                    )));
+                }
+            }
+            phases.push(Phase {
+                name: name.clone(),
+                per_slice,
+                kind,
+            });
         }
         Ok(Self { phases })
     }
@@ -304,6 +331,7 @@ impl Pipeline {
     fn default_pipeline() -> Self {
         let phase = |name: &str, kind| Phase {
             name: name.to_owned(),
+            per_slice: PER_SLICE.contains(&name),
             kind,
         };
         Self {
@@ -443,7 +471,8 @@ impl Pipeline {
                         format!("gate, runs {}{expects}{fixes}{skips}", gate.commands.join(", "))
                     }
                 };
-                format!("{}: {detail}", phase.name)
+                let repeats = if phase.per_slice { ", once per slice" } else { "" };
+                format!("{}: {detail}{repeats}", phase.name)
             })
             .collect()
     }

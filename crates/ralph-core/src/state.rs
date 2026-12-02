@@ -43,11 +43,40 @@ pub enum Waiting {
     Approval { phase: String, artifact: String, content: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SliceStatus {
+    Pending,
+    Building,
+    Built,
+    Stopped,
+}
+
+impl SliceStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            SliceStatus::Pending => "pending",
+            SliceStatus::Building => "building",
+            SliceStatus::Built => "built",
+            SliceStatus::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SliceState {
+    #[serde(flatten)]
+    pub slice: Slice,
+    pub status: SliceStatus,
+    pub branch: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunState {
     pub status: Status,
     pub prompt: String,
     pub auto: bool,
+    pub pause: bool,
     pub waiting: Option<Waiting>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -56,7 +85,7 @@ pub struct RunState {
     pub branch: Option<String>,
     pub phase: Option<String>,
     pub pull_request: Option<String>,
-    pub slices: Vec<Slice>,
+    pub slices: Vec<SliceState>,
     pub event_count: u64,
 }
 
@@ -65,11 +94,12 @@ impl RunState {
         let mut state: Option<Self> = None;
         for record in records {
             match (&mut state, &record.event) {
-                (None, Event::RunCreated { prompt, auto }) => {
+                (None, Event::RunCreated { prompt, auto, pause }) => {
                     state = Some(Self {
                         status: Status::Pending,
                         prompt: prompt.clone(),
                         auto: *auto,
+                        pause: *pause,
                         waiting: None,
                         created_at_ms: record.at_ms,
                         updated_at_ms: record.at_ms,
@@ -100,7 +130,27 @@ impl RunState {
             | Event::CheckFinished { .. }
             | Event::ReviewFinished { .. }
             | Event::RecoveryStarted { .. } => {}
-            Event::SlicesPlanned { slices, .. } => self.slices.clone_from(slices),
+            Event::SlicesPlanned { slices, .. } => {
+                self.slices = slices
+                    .iter()
+                    .map(|slice| SliceState {
+                        slice: slice.clone(),
+                        status: SliceStatus::Pending,
+                        branch: None,
+                    })
+                    .collect();
+            }
+            Event::SliceStarted { index, branch, .. } => {
+                if let Some(slice) = self.slice_mut(*index) {
+                    slice.status = SliceStatus::Building;
+                    slice.branch = Some(branch.clone());
+                }
+            }
+            Event::SliceCompleted { index } => {
+                if let Some(slice) = self.slice_mut(*index) {
+                    slice.status = SliceStatus::Built;
+                }
+            }
             Event::PullRequestOpened { url } => self.pull_request = Some(url.clone()),
             Event::PhaseStarted { phase, .. } => self.phase = Some(phase.clone()),
             Event::RunStarted => self.status = Status::Running,
@@ -136,6 +186,15 @@ impl RunState {
     fn leave(&mut self, status: Status) {
         self.status = status;
         self.waiting = None;
+        if status.is_terminal() {
+            for slice in self.slices.iter_mut().filter(|slice| slice.status == SliceStatus::Building) {
+                slice.status = SliceStatus::Stopped;
+            }
+        }
+    }
+
+    fn slice_mut(&mut self, index: u32) -> Option<&mut SliceState> {
+        self.slices.get_mut((index as usize).checked_sub(1)?)
     }
 }
 

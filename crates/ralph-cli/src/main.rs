@@ -10,7 +10,7 @@ use ralph_core::command::Capability;
 use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
-use ralph_core::state::{RunSummary, Status, Waiting};
+use ralph_core::state::{RunSummary, SliceState, Status, Waiting};
 
 const WATCH_POLL: Duration = Duration::from_millis(100);
 const WAITING_EXIT: u8 = 2;
@@ -76,6 +76,9 @@ enum RunAction {
         /// Do not stop for questions or approvals
         #[arg(long)]
         auto: bool,
+        /// Wait for approval after each slice before building the next
+        #[arg(long)]
+        pause_per_slice: bool,
     },
     /// Ask a run to stop
     Cancel { run: RunId },
@@ -163,10 +166,15 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         }
     };
     match action {
-        RunAction::Start { prompt, auto } => {
+        RunAction::Start {
+            prompt,
+            auto,
+            pause_per_slice,
+        } => {
             let command = Command::StartRun {
                 prompt: prompt.clone(),
                 auto: *auto,
+                pause: *pause_per_slice,
             };
             report(cli, &engine.dispatch(command)?)?;
         }
@@ -213,7 +221,8 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         }
         RunAction::Slices { run } => {
             let slices = engine.run(run)?.state.slices;
-            print(cli, &slices, vec![ralph_core::slice::describe(&slices)])?;
+            let lines = slices.iter().enumerate().map(|(index, slice)| slice_text(index, slice)).collect();
+            print(cli, &slices, lines)?;
         }
         RunAction::Watch { run } => return watch(cli, &engine, run),
     }
@@ -274,6 +283,20 @@ fn watch(cli: &Cli, engine: &Engine, run: &RunId) -> Result<ExitCode> {
         }
         std::thread::sleep(WATCH_POLL);
     }
+}
+
+fn slice_text(index: usize, state: &SliceState) -> String {
+    let SliceState { slice, status, branch } = state;
+    let tests: Vec<String> = slice.tests.iter().map(|test| format!("   - {test}")).collect();
+    let branch = branch.as_ref().map(|branch| format!(" on {branch}")).unwrap_or_default();
+    format!(
+        "{}. {} [{}{branch}]\n   {}\n{}",
+        index + 1,
+        slice.name,
+        status.label(),
+        slice.outcome,
+        tests.join("\n")
+    )
 }
 
 fn waiting_text(run: &RunId, waiting: &Waiting) -> String {

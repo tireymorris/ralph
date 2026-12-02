@@ -27,7 +27,7 @@ impl RunStore {
         }
     }
 
-    pub fn create_run(&self, prompt: &str, auto: bool) -> Result<RunId> {
+    pub fn create_run(&self, prompt: &str, auto: bool, pause: bool) -> Result<RunId> {
         fs::create_dir_all(&self.root).map_err(Error::io(&self.root))?;
         let mut attempt = 0;
         let id = loop {
@@ -43,6 +43,7 @@ impl RunStore {
             Event::RunCreated {
                 prompt: prompt.to_owned(),
                 auto,
+                pause,
             },
         )?;
         Ok(id)

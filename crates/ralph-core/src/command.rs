@@ -4,7 +4,7 @@ use crate::id::RunId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    StartRun { prompt: String, auto: bool },
+    StartRun { prompt: String, auto: bool, pause: bool },
     CancelRun { run: RunId },
     AnswerQuestions { run: RunId, answers: Vec<String> },
     Approve { run: RunId },

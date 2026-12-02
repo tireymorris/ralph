@@ -22,6 +22,7 @@ fn run_to_end(engine: &Engine, prompt: &str) -> (RunId, RunState) {
         .dispatch(Command::StartRun {
             prompt: prompt.into(),
             auto: true,
+            pause: false,
         })
         .unwrap()
     else {
@@ -43,7 +44,7 @@ fn a_run_works_in_its_own_worktree_on_its_own_branch() {
     assert!(worktree.join("made-by-runner.txt").is_file());
     assert!(!repo.path().join("made-by-runner.txt").exists());
     assert_eq!(state.branch.as_deref(), Some(format!("ralph/{run}").as_str()));
-    assert_eq!(git(&worktree, &["branch", "--show-current"]), format!("ralph/{run}"));
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), format!("ralph/{run}-1-mock-slice"));
     assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), git(repo.path(), &["rev-parse", "main"]));
 }
 
@@ -77,6 +78,7 @@ fn starting_outside_a_git_repository_is_rejected() {
         .dispatch(Command::StartRun {
             prompt: "x".into(),
             auto: true,
+            pause: false,
         })
         .unwrap_err();
 
@@ -94,6 +96,7 @@ fn starting_in_a_repository_without_commits_is_rejected() {
         .dispatch(Command::StartRun {
             prompt: "x".into(),
             auto: true,
+            pause: false,
         })
         .unwrap_err();
 

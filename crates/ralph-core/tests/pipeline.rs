@@ -31,6 +31,7 @@ fn run_to_end(engine: &Engine, prompt: &str) -> (RunId, RunState, Vec<Event>) {
         .dispatch(Command::StartRun {
             prompt: prompt.into(),
             auto: true,
+            pause: false,
         })
         .unwrap()
     else {
@@ -221,6 +222,7 @@ fn a_broken_pipeline_is_rejected_before_any_run_is_created() {
             .dispatch(Command::StartRun {
                 prompt: "x".into(),
                 auto: true,
+                pause: false,
             })
             .unwrap_err();
 
@@ -258,6 +260,7 @@ fn cancelling_during_a_gate_stops_the_running_check() {
         .dispatch(Command::StartRun {
             prompt: "x".into(),
             auto: true,
+            pause: false,
         })
         .unwrap()
     else {

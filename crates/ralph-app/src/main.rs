@@ -50,6 +50,9 @@ fn view(app: &App) -> Element<'_, Message> {
     let auto = checkbox(app.auto())
         .label("Run without stopping for questions or approvals")
         .on_toggle(Message::AutoToggled);
+    let pause = checkbox(app.pause())
+        .label("Pause after each slice")
+        .on_toggle(Message::PauseToggled);
 
     let runs = app.run_rows().into_iter().fold(column![].spacing(4), |list, run| {
         let label = text(format!("{}  {}", run.status, run.prompt)).size(14);
@@ -107,7 +110,7 @@ fn view(app: &App) -> Element<'_, Message> {
         }
     };
 
-    let mut page = column![text(app.repo_label()).size(12), composer, auto].spacing(12);
+    let mut page = column![text(app.repo_label()).size(12), composer, row![auto, pause].spacing(16)].spacing(12);
     if let Some(error) = app.error() {
         page = page.push(text(error.to_owned()).style(text::danger));
     }
