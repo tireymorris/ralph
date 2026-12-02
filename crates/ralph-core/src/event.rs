@@ -14,6 +14,8 @@ pub enum Event {
     WorktreeCreated {
         path: PathBuf,
         branch: String,
+        #[serde(default)]
+        base: String,
     },
     PhaseStarted {
         phase: String,
@@ -34,6 +36,14 @@ pub enum Event {
         #[serde(default)]
         expect: Expect,
         output: String,
+    },
+    ReviewFinished {
+        phase: String,
+        round: u32,
+        findings: Vec<String>,
+    },
+    PullRequestOpened {
+        url: String,
     },
     RecoveryStarted {
         phase: String,
@@ -104,7 +114,7 @@ impl Event {
         match self {
             Event::RunCreated { prompt, .. } => format!("created: {prompt}"),
             Event::RunStarted => "started".into(),
-            Event::WorktreeCreated { path, branch } => format!("worktree {} on branch {branch}", path.display()),
+            Event::WorktreeCreated { path, branch, .. } => format!("worktree {} on branch {branch}", path.display()),
             Event::PhaseStarted { phase, kind } => format!("phase {phase} started ({kind})"),
             Event::PhaseCompleted { phase } => format!("phase {phase} completed"),
             Event::CheckStarted { command, run, .. } => format!("check {command}: {run}"),
@@ -120,6 +130,12 @@ impl Event {
                 (true, Expect::Fail) => format!("check {command} passed, but it should fail before the change is made"),
                 (false, Expect::Pass) => format!("check {command} failed\n{output}"),
             },
+            Event::ReviewFinished { round, findings, .. } if findings.is_empty() => format!("review round {round}: nothing to change"),
+            Event::ReviewFinished { round, findings, .. } => {
+                let listed: Vec<String> = findings.iter().map(|finding| format!("- {finding}")).collect();
+                format!("review round {round}: {} to address\n{}", findings.len(), listed.join("\n"))
+            }
+            Event::PullRequestOpened { url } => format!("pull request opened: {url}"),
             Event::RecoveryStarted {
                 command,
                 attempt,

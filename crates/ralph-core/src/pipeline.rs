@@ -10,6 +10,25 @@ use crate::profile::Profile;
 
 const DEFAULT_CHECKS: [&str; 3] = ["format", "lint", "test"];
 const DEFAULT_ATTEMPTS: u32 = 3;
+const DEFAULT_ROUNDS: u32 = 2;
+const DEFAULT_REMOTE: &str = "origin";
+pub const PULL_REQUEST: &str = "pull-request";
+const DEFAULT_PUBLISH_COMMAND: [&str; 10] = [
+    "gh",
+    "pr",
+    "create",
+    "--draft",
+    "--title",
+    "{title}",
+    "--body-file",
+    "{body_file}",
+    "--head",
+    "{branch}",
+];
+
+fn default_publish_command() -> Vec<String> {
+    DEFAULT_PUBLISH_COMMAND.map(str::to_owned).to_vec()
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +44,9 @@ pub struct RawPhase {
     pub fix: Option<String>,
     pub attempts: Option<u32>,
     pub when_changed: Option<bool>,
+    pub rounds: Option<u32>,
+    pub remote: Option<String>,
+    pub command: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,6 +69,20 @@ pub enum PhaseKind {
         prompt: String,
     },
     Gate(Gate),
+    Review {
+        prompt: String,
+        fix: String,
+        rounds: u32,
+    },
+    Publish(Publish),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Publish {
+    pub prompt: String,
+    pub approve: bool,
+    pub remote: String,
+    pub command: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,6 +102,8 @@ impl PhaseKind {
             PhaseKind::Agent { .. } => "agent",
             PhaseKind::Ask { .. } => "ask",
             PhaseKind::Gate(_) => "gate",
+            PhaseKind::Review { .. } => "review",
+            PhaseKind::Publish(_) => "publish",
         }
     }
 }
@@ -184,9 +222,43 @@ impl Pipeline {
                         when_changed: phase.when_changed.unwrap_or(false),
                     })
                 }
+                "review" => {
+                    let prompt = fragment("a review")?;
+                    let fix = phase.fix.clone().ok_or_else(|| {
+                        invalid(format!(
+                            "phase {name:?}: a review phase needs `fix`, the fragment that sends the findings back to the agent"
+                        ))
+                    })?;
+                    if !fragments.contains(&fix) {
+                        return Err(invalid(format!("phase {name:?}: there is no fragment named {fix:?}")));
+                    }
+                    if !artifacts.insert(name.clone()) {
+                        return Err(invalid(format!("phase {name:?}: {name:?} is already produced by an earlier phase")));
+                    }
+                    PhaseKind::Review {
+                        prompt,
+                        fix,
+                        rounds: phase.rounds.unwrap_or(DEFAULT_ROUNDS),
+                    }
+                }
+                "publish" => {
+                    let prompt = fragment("a publish")?;
+                    if phase.command.as_ref().is_some_and(Vec::is_empty) {
+                        return Err(invalid(format!("phase {name:?}: `command` is empty")));
+                    }
+                    if !artifacts.insert(PULL_REQUEST.to_owned()) {
+                        return Err(invalid(format!("phase {name:?}: only one phase can publish")));
+                    }
+                    PhaseKind::Publish(Publish {
+                        prompt,
+                        approve: phase.approve.unwrap_or(true),
+                        remote: phase.remote.clone().unwrap_or_else(|| DEFAULT_REMOTE.to_owned()),
+                        command: phase.command.clone().unwrap_or_else(default_publish_command),
+                    })
+                }
                 other => {
                     return Err(invalid(format!(
-                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\" or \"gate\")"
+                        "phase {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"gate\", \"review\" or \"publish\")"
                     )));
                 }
             };
@@ -249,6 +321,34 @@ impl Pipeline {
                         when_changed: false,
                     }),
                 ),
+                phase(
+                    "review",
+                    PhaseKind::Review {
+                        prompt: "review".into(),
+                        fix: "address-review".into(),
+                        rounds: DEFAULT_ROUNDS,
+                    },
+                ),
+                phase(
+                    "recheck",
+                    PhaseKind::Gate(Gate {
+                        commands: DEFAULT_CHECKS.map(str::to_owned).to_vec(),
+                        skip_missing: true,
+                        expect: Expect::Pass,
+                        fix: Some("fix".into()),
+                        attempts: DEFAULT_ATTEMPTS,
+                        when_changed: true,
+                    }),
+                ),
+                phase(
+                    "publish",
+                    PhaseKind::Publish(Publish {
+                        prompt: "pr-description".into(),
+                        approve: true,
+                        remote: DEFAULT_REMOTE.into(),
+                        command: default_publish_command(),
+                    }),
+                ),
             ],
         }
     }
@@ -267,6 +367,17 @@ impl Pipeline {
                         format!("agent, prompt fragment {prompt}{writes}{waits}")
                     }
                     PhaseKind::Ask { prompt } => format!("ask, prompt fragment {prompt}, waits for answers"),
+                    PhaseKind::Review { prompt, fix, rounds } => {
+                        format!("review, prompt fragment {prompt}, sends findings to {fix} for up to {rounds} rounds")
+                    }
+                    PhaseKind::Publish(publish) => {
+                        let waits = if publish.approve { "waits for approval, then " } else { "" };
+                        let program = publish.command.first().map_or("", String::as_str);
+                        format!(
+                            "publish, prompt fragment {}, {waits}pushes to {} and runs {program}",
+                            publish.prompt, publish.remote
+                        )
+                    }
                     PhaseKind::Gate(gate) => {
                         let expects = if gate.expect == Expect::Fail { ", which must fail" } else { "" };
                         let fixes = if gate.fix.is_some() {

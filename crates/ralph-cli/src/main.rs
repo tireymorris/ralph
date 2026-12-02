@@ -196,6 +196,9 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
                 if let Some(error) = &run.state.error {
                     println!("error: {error}");
                 }
+                if let Some(url) = &run.state.pull_request {
+                    println!("pull request: {url}");
+                }
                 if let Some(waiting) = &run.state.waiting {
                     println!("{}", waiting_text(&run.id, waiting));
                 }

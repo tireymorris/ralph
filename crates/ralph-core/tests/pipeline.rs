@@ -62,9 +62,35 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
     let phases: Vec<String> = engine.pipeline().unwrap().phases.iter().map(|p| p.name.clone()).collect();
     let (_, state, events) = run_to_end(&engine, "add a thing");
 
-    assert_eq!(phases, ["clarify", "plan", "tests", "red", "implement", "checks"]);
+    assert_eq!(
+        phases,
+        [
+            "clarify",
+            "plan",
+            "tests",
+            "red",
+            "implement",
+            "checks",
+            "review",
+            "recheck",
+            "publish"
+        ]
+    );
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
-    assert_eq!(phases_started(&events), ["clarify", "plan", "tests", "red", "implement", "checks"]);
+    assert_eq!(
+        phases_started(&events),
+        [
+            "clarify",
+            "plan",
+            "tests",
+            "red",
+            "implement",
+            "checks",
+            "review",
+            "recheck",
+            "publish"
+        ]
+    );
 }
 
 #[test]
@@ -79,9 +105,10 @@ fn the_agent_is_prompted_with_the_phases_fragment_including_repo_overrides() {
 
     run_to_end(&engine(repo.path(), &runner), "add a logout button");
 
-    assert_eq!(
-        runner.prompts().pop().unwrap(),
-        "HOUSE RULES. Task: add a logout button. Phase: implement."
+    assert!(
+        runner
+            .prompts()
+            .contains(&"HOUSE RULES. Task: add a logout button. Phase: implement.".to_owned())
     );
 }
 

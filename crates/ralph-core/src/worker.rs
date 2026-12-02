@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::RepoConfig;
 use crate::error::Result;
@@ -14,7 +14,7 @@ use crate::event::{Control, Event, Expect};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::{Gate, PhaseKind};
+use crate::pipeline::{Gate, PULL_REQUEST, PhaseKind, Publish};
 use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
@@ -74,6 +74,24 @@ struct Brief<'a> {
     fragments: &'a Fragments,
     phase: &'a str,
     workdir: &'a Path,
+    base: &'a str,
+    branch: &'a str,
+}
+
+impl Brief<'_> {
+    fn context(&self, artifacts: &Artifacts, artifact_path: Option<&Path>, feedback: Option<&str>, failure: Option<&Failure>) -> Value {
+        json!({
+            "prompt": self.prompt,
+            "profile": self.profile,
+            "phase": self.phase,
+            "base": self.base,
+            "branch": self.branch,
+            "artifact_path": artifact_path,
+            "artifacts": artifacts,
+            "feedback": feedback,
+            "failure": failure.map(|failure| json!({ "command": failure.command, "run": failure.run, "output": failure.output })),
+        })
+    }
 }
 
 type Artifacts = BTreeMap<String, String>;
@@ -90,10 +108,12 @@ impl Worker<'_> {
 
         let workdir = store::worktree_dir(&self.workspace.repo, self.id);
         let branch = format!("ralph/{}", self.id);
+        let base = git::head(&self.workspace.repo)?;
         git::add_worktree(&self.workspace.repo, &workdir, &branch)?;
         self.emit(Event::WorktreeCreated {
             path: workdir.clone(),
-            branch,
+            branch: branch.clone(),
+            base: base.clone(),
         })?;
 
         let mut artifacts = Artifacts::new();
@@ -112,21 +132,29 @@ impl Worker<'_> {
                 fragments: &fragments,
                 phase: &phase.name,
                 workdir: &workdir,
+                base: &base,
+                branch: &branch,
             };
+            let before = git::snapshot(&workdir)?;
             match &phase.kind {
                 PhaseKind::Agent {
                     prompt: fragment,
                     produces,
                     approve,
-                } => {
-                    let before = git::snapshot(&workdir)?;
-                    self.agent_phase(&brief, fragment, produces.as_deref(), *approve && !auto, &mut artifacts)?;
-                    changed = git::snapshot(&workdir)? != before;
-                }
+                } => self.agent_phase(&brief, fragment, produces.as_deref(), *approve && !auto, &mut artifacts)?,
+                PhaseKind::Review {
+                    prompt: fragment,
+                    fix,
+                    rounds,
+                } => self.review_phase(&brief, fragment, fix, *rounds, &mut artifacts)?,
+                PhaseKind::Publish(publish) => self.publish_phase(&brief, publish, &mut artifacts)?,
                 PhaseKind::Ask { .. } if auto => self.note("skipped: this run does not stop for questions")?,
                 PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, &mut artifacts)?,
                 PhaseKind::Gate(gate) if gate.when_changed && !changed => self.note("skipped: the phase before changed nothing")?,
                 PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, &artifacts)?,
+            }
+            if !matches!(phase.kind, PhaseKind::Gate(_)) {
+                changed = git::snapshot(&workdir)? != before;
             }
             self.emit(Event::PhaseCompleted { phase: phase.name.clone() })?;
         }
@@ -178,7 +206,7 @@ impl Worker<'_> {
     fn ask_phase(&self, brief: &Brief<'_>, fragment: &str, artifacts: &mut Artifacts) -> std::result::Result<(), Stop> {
         let asked = format!("{}-questions", brief.phase);
         let content = self.produce(brief, fragment, Some(&asked), None, artifacts)?.unwrap_or_default();
-        let questions = questions_in(&content);
+        let questions = list_items(&content);
         if questions.is_empty() {
             return self.note("no questions");
         }
@@ -209,15 +237,7 @@ impl Worker<'_> {
         artifacts: &Artifacts,
     ) -> std::result::Result<Option<String>, Stop> {
         let path = artifact.map(|name| self.artifact_file(name));
-        let context = json!({
-            "prompt": brief.prompt,
-            "profile": brief.profile,
-            "phase": brief.phase,
-            "artifact_path": path,
-            "artifacts": artifacts,
-            "feedback": feedback,
-            "failure": null,
-        });
+        let context = brief.context(artifacts, path.as_deref(), feedback, None);
         self.run_agent(&brief.fragments.render(fragment, &context)?, brief.workdir, path.as_deref())?;
         let (Some(name), Some(path)) = (artifact, path) else {
             return Ok(None);
@@ -264,6 +284,87 @@ impl Worker<'_> {
         })
     }
 
+    fn review_phase(
+        &self,
+        brief: &Brief<'_>,
+        fragment: &str,
+        fix: &str,
+        rounds: u32,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        let report = format!("{}-findings", brief.phase);
+        for round in 1..=rounds {
+            let _ = std::fs::remove_file(self.artifact_file(&report));
+            let content = self.produce(brief, fragment, Some(&report), None, artifacts)?.unwrap_or_default();
+            let findings = list_items(&content);
+            self.emit(Event::ReviewFinished {
+                phase: brief.phase.to_owned(),
+                round,
+                findings: findings.clone(),
+            })?;
+            if findings.is_empty() {
+                return Ok(());
+            }
+            artifacts.insert(brief.phase.to_owned(), content);
+            let context = brief.context(artifacts, None, None, None);
+            self.run_agent(&brief.fragments.render(fix, &context)?, brief.workdir, None)?;
+        }
+        self.note("review rounds used up; the last fixes were not reviewed again")
+    }
+
+    fn publish_phase(&self, brief: &Brief<'_>, publish: &Publish, artifacts: &mut Artifacts) -> std::result::Result<(), Stop> {
+        let remote = &publish.remote;
+        if !git::has_remote(brief.workdir, remote) {
+            return self.note(&format!("skipped: this repository has no remote named {remote}"));
+        }
+        if !git::has_commits_since(brief.workdir, brief.base)? {
+            return self.note("skipped: there are no commits to publish");
+        }
+        let Some((program, args)) = publish.command.split_first() else {
+            return Err(Stop::Failed(format!("{}: `command` is empty", brief.phase)));
+        };
+        if publish.approve {
+            self.note(&format!("approving will push {} to {remote} and run {program}", brief.branch))?;
+        }
+        self.agent_phase(brief, &publish.prompt, Some(PULL_REQUEST), publish.approve, artifacts)?;
+
+        let description = artifacts.get(PULL_REQUEST).map(String::as_str).unwrap_or_default().trim();
+        let (title, body) = description.split_once('\n').unwrap_or((description, ""));
+        let title = title.trim_start_matches('#').trim();
+        if title.is_empty() {
+            return Err(Stop::Failed(format!("{}: the pull request description has no title", brief.phase)));
+        }
+        let body_file = self.artifact_file("pull-request-body");
+        std::fs::write(&body_file, format!("{}\n", body.trim()))?;
+
+        git::push(brief.workdir, remote, brief.branch)?;
+        self.note(&format!("pushed {} to {remote}", brief.branch))?;
+        let fill = |arg: &String| {
+            arg.replace("{title}", title)
+                .replace("{body_file}", &body_file.to_string_lossy())
+                .replace("{branch}", brief.branch)
+        };
+        let ran = Command::new(program)
+            .args(args.iter().map(fill))
+            .current_dir(brief.workdir)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| Stop::Failed(format!("{}: could not start {program}: {error}", brief.phase)))?;
+        let output = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        std::fs::write(self.store.artifact_path(self.id, "publish.log"), &output)?;
+        if !ran.status.success() {
+            let output = process::tail(&output, OUTPUT_TAIL_LINES);
+            return Err(Stop::Failed(format!(
+                "{}: {program} failed ({})\n{output}",
+                brief.phase, ran.status
+            )));
+        }
+        match output.lines().rev().map(str::trim).find(|line| line.contains("://")) {
+            Some(url) => Ok(self.emit(Event::PullRequestOpened { url: url.to_owned() })?),
+            None => self.note("the pull request command printed no link"),
+        }
+    }
+
     fn gate_phase(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<(), Stop> {
         let mut attempt = 0;
         loop {
@@ -280,15 +381,7 @@ impl Worker<'_> {
                 attempt,
                 attempts: gate.attempts,
             })?;
-            let context = json!({
-                "prompt": brief.prompt,
-                "profile": brief.profile,
-                "phase": brief.phase,
-                "artifact_path": null,
-                "artifacts": artifacts,
-                "feedback": null,
-                "failure": { "command": failure.command, "run": failure.run, "output": failure.output },
-            });
+            let context = brief.context(artifacts, None, None, Some(&failure));
             self.run_agent(&brief.fragments.render(fragment, &context)?, brief.workdir, None)?;
         }
     }
@@ -364,7 +457,7 @@ impl Worker<'_> {
     }
 }
 
-fn questions_in(text: &str) -> Vec<String> {
+fn list_items(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim();

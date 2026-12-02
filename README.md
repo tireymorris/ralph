@@ -23,8 +23,8 @@ ralph run start "add a thing"   # start a run and print its id
 ralph run start --auto "..."    # same, without stopping for questions or approvals
 ralph run watch <id>            # stream events; exit 0 completed, 1 failed, 2 waiting for a reply
 ralph run answer <id> "a" "b"   # answer the run's questions, in order
-ralph run approve <id>          # approve the plan
-ralph run revise <id> "..."     # send the plan back with feedback
+ralph run approve <id>          # approve the plan, or the pull request before it is pushed
+ralph run revise <id> "..."     # send either back with feedback
 ralph run list
 ralph run show <id>
 ralph run cancel <id>
@@ -50,7 +50,11 @@ Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touc
 5. `implement`: an agent makes the change, following the answers and the approved plan, until the tests pass.
 6. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command goes back to an agent with its output, up to three times; after that the run fails with the output.
 
-`--auto` (or the checkbox in the app) skips the questions and approves the plan.
+7. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
+8. `recheck`: the checks run again if the review changed anything.
+9. `publish`: an agent writes the pull request title and description. The run waits until you approve them or send them back. On approval Ralph pushes the branch and opens a draft pull request with `gh`. This phase is skipped when the repository has no `origin` remote or the run made no commits.
+
+`--auto` (or the checkbox in the app) skips the questions and approves the plan. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
 
 State lives in `.ralph/state/` (runs, logs, worktrees), which Ralph excludes from git locally.
 
@@ -110,6 +114,21 @@ name = "checks"
 kind = "gate"
 commands = ["format", "lint", "typecheck", "test"]
 fix = "fix"
+
+[[pipeline]]
+name = "review"
+kind = "review"
+prompt = "review"               # the reviewer; writes findings, changes nothing
+fix = "address-review"          # the agent that addresses them
+rounds = 2
+
+[[pipeline]]
+name = "publish"
+kind = "publish"
+prompt = "pr-description"       # first line is the title, the rest is the description
+approve = true                  # default; not skipped by --auto
+remote = "origin"
+command = ["gh", "pr", "create", "--draft", "--title", "{title}", "--body-file", "{body_file}", "--head", "{branch}"]
 ```
 
 Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md` in a repository, or `~/.config/ralph/fragments/<name>.md` for yourself (`RALPH_CONFIG_DIR` moves that directory). A repository fragment beats a user fragment, which beats the built-in of the same name; new names add new fragments. Fragments can `{% include "other" %}` each other and use:
@@ -121,7 +140,8 @@ Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md`
 | `profile` | the repository's commands and convention files |
 | `artifact_path` | where this phase must write what it `produces` (or its questions) |
 | `artifacts.<name>` | what earlier phases produced; an `ask` phase stores its questions and answers under its own name |
-| `feedback` | the reviewer's feedback when a plan is sent back |
+| `base`, `branch` | the commit the run started from and the run's branch |
+| `feedback` | the reviewer's feedback when a plan or a pull request description is sent back |
 | `failure` | in a gate's `fix` fragment: the `command` name, the command line it `run`, and its `output` |
 
 ## Development

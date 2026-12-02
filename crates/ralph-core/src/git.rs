@@ -35,6 +35,22 @@ pub fn ensure_ready(repo: &Path) -> Result<()> {
     exclude_state(repo)
 }
 
+pub fn head(dir: &Path) -> Result<String> {
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+pub fn has_remote(dir: &Path, remote: &str) -> bool {
+    git(dir, &["remote", "get-url", remote]).is_ok()
+}
+
+pub fn has_commits_since(dir: &Path, base: &str) -> Result<bool> {
+    Ok(git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])? != "0")
+}
+
+pub fn push(dir: &Path, remote: &str, branch: &str) -> Result<()> {
+    git(dir, &["push", "--quiet", "--set-upstream", remote, branch]).map(drop)
+}
+
 pub fn snapshot(dir: &Path) -> Result<String> {
     Ok(format!(
         "{}\n{}",

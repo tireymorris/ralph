@@ -54,6 +54,7 @@ pub struct RunState {
     pub worktree: Option<PathBuf>,
     pub branch: Option<String>,
     pub phase: Option<String>,
+    pub pull_request: Option<String>,
     pub event_count: u64,
 }
 
@@ -74,6 +75,7 @@ impl RunState {
                         worktree: None,
                         branch: None,
                         phase: None,
+                        pull_request: None,
                         event_count: 1,
                     });
                 }
@@ -93,10 +95,12 @@ impl RunState {
             | Event::PhaseCompleted { .. }
             | Event::CheckStarted { .. }
             | Event::CheckFinished { .. }
+            | Event::ReviewFinished { .. }
             | Event::RecoveryStarted { .. } => {}
+            Event::PullRequestOpened { url } => self.pull_request = Some(url.clone()),
             Event::PhaseStarted { phase, .. } => self.phase = Some(phase.clone()),
             Event::RunStarted => self.status = Status::Running,
-            Event::WorktreeCreated { path, branch } => {
+            Event::WorktreeCreated { path, branch, .. } => {
                 self.worktree = Some(path.clone());
                 self.branch = Some(branch.clone());
             }

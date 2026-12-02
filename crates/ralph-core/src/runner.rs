@@ -54,6 +54,9 @@ pub struct MockRunner {
     failure: Option<String>,
     touch: Option<String>,
     touch_when: Vec<(String, String)>,
+    commit: bool,
+    turns: BTreeMap<String, Vec<String>>,
+    written: Arc<Mutex<BTreeMap<String, usize>>>,
     artifacts: BTreeMap<String, String>,
     skip_artifacts: bool,
     prompts: Arc<Mutex<Vec<String>>>,
@@ -80,6 +83,29 @@ impl MockRunner {
     pub fn touching_when(mut self, prompt_contains: impl Into<String>, file: impl Into<String>) -> Self {
         self.touch_when.push((prompt_contains.into(), file.into()));
         self
+    }
+
+    pub fn committing(mut self) -> Self {
+        self.commit = true;
+        self
+    }
+
+    pub fn writing_in_turn<S: Into<String>>(mut self, artifact: impl Into<String>, texts: impl IntoIterator<Item = S>) -> Self {
+        self.turns.insert(artifact.into(), texts.into_iter().map(Into::into).collect());
+        self
+    }
+
+    fn artifact_text(&self, name: &str) -> String {
+        let turn = self.written.lock().ok().map_or(0, |mut written| {
+            let count = written.entry(name.to_owned()).or_default();
+            *count += 1;
+            *count - 1
+        });
+        let in_turn = self.turns.get(name).and_then(|texts| texts.get(turn).or(texts.last()));
+        in_turn
+            .or(self.artifacts.get(name))
+            .cloned()
+            .unwrap_or_else(|| format!("mock {name}\n"))
     }
 
     pub fn writing(mut self, artifact: impl Into<String>, text: impl Into<String>) -> Self {
@@ -117,8 +143,23 @@ impl Runner for MockRunner {
         }
         if let Some(path) = ctx.artifact.filter(|_| !self.skip_artifacts) {
             let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-            let text = self.artifacts.get(name).cloned().unwrap_or_else(|| format!("mock {name}\n"));
-            std::fs::write(path, text).map_err(|err| RunnerError::Failed(err.to_string()))?;
+            std::fs::write(path, self.artifact_text(name)).map_err(|err| RunnerError::Failed(err.to_string()))?;
+        }
+        if self.commit {
+            let identity = [
+                "-c",
+                "user.name=ralph",
+                "-c",
+                "user.email=ralph@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            for args in [&["add", "-A"][..], &["commit", "--quiet", "--allow-empty", "-m", "mock change"]] {
+                let done = Command::new("git").current_dir(ctx.workdir).args(identity).args(args).output();
+                if !done.is_ok_and(|output| output.status.success()) {
+                    return Err(RunnerError::Failed(format!("mock runner: git {} failed", args[0])));
+                }
+            }
         }
         for line in &self.lines {
             if (ctx.cancelled)() {
