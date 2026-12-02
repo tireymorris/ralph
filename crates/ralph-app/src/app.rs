@@ -1,0 +1,149 @@
+use ralph_core::command::{Command, CommandKind, Outcome};
+use ralph_core::engine::Engine;
+use ralph_core::id::RunId;
+use ralph_core::state::RunSummary;
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    PromptChanged(String),
+    StartPressed,
+    CancelPressed,
+    RunSelected(RunId),
+    Tick,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRow {
+    pub id: RunId,
+    pub status: &'static str,
+    pub prompt: String,
+    pub selected: bool,
+}
+
+pub struct App {
+    engine: Engine,
+    runs: Vec<RunSummary>,
+    selected: Option<RunId>,
+    timeline: Vec<String>,
+    next_seq: u64,
+    prompt: String,
+    error: Option<String>,
+}
+
+impl App {
+    pub fn new(engine: Engine) -> Self {
+        let mut app = Self {
+            engine,
+            runs: Vec::new(),
+            selected: None,
+            timeline: Vec::new(),
+            next_seq: 0,
+            prompt: String::new(),
+            error: None,
+        };
+        app.refresh();
+        if let Some(latest) = app.runs.first().map(|run| run.id.clone()) {
+            app.select(latest);
+        }
+        app
+    }
+
+    pub fn control_for(kind: CommandKind) -> Message {
+        match kind {
+            CommandKind::StartRun => Message::StartPressed,
+            CommandKind::CancelRun => Message::CancelPressed,
+        }
+    }
+
+    pub fn update(&mut self, message: Message) {
+        match message {
+            Message::PromptChanged(prompt) => {
+                self.prompt = prompt;
+                self.error = None;
+            }
+            Message::StartPressed => {
+                if let Some(Outcome::RunStarted { run }) = self.dispatch(Command::StartRun {
+                    prompt: self.prompt.clone(),
+                }) {
+                    self.prompt.clear();
+                    self.select(run);
+                }
+            }
+            Message::CancelPressed => {
+                if let Some(run) = self.selected.clone() {
+                    self.dispatch(Command::CancelRun { run });
+                }
+            }
+            Message::RunSelected(run) => self.select(run),
+            Message::Tick => self.refresh(),
+        }
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn timeline(&self) -> &[String] {
+        &self.timeline
+    }
+
+    pub fn repo_label(&self) -> String {
+        self.engine.repo().display().to_string()
+    }
+
+    pub fn run_rows(&self) -> Vec<RunRow> {
+        self.runs
+            .iter()
+            .map(|run| RunRow {
+                id: run.id.clone(),
+                status: run.state.status.label(),
+                prompt: run.state.prompt.clone(),
+                selected: self.selected.as_ref() == Some(&run.id),
+            })
+            .collect()
+    }
+
+    pub fn selected_status(&self) -> Option<&'static str> {
+        self.selected_run().map(|run| run.state.status.label())
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        self.selected_run().is_some_and(|run| !run.state.status.is_terminal())
+    }
+
+    fn selected_run(&self) -> Option<&RunSummary> {
+        self.runs.iter().find(|run| self.selected.as_ref() == Some(&run.id))
+    }
+
+    fn dispatch(&mut self, command: Command) -> Option<Outcome> {
+        let result = self.engine.dispatch(command);
+        self.error = result.as_ref().err().map(ToString::to_string);
+        self.refresh();
+        result.ok()
+    }
+
+    fn select(&mut self, run: RunId) {
+        self.selected = Some(run);
+        self.timeline.clear();
+        self.next_seq = 0;
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        match self.engine.runs() {
+            Ok(runs) => self.runs = runs,
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        let Some(run) = &self.selected else { return };
+        if let Ok(records) = self.engine.events(run, self.next_seq) {
+            for record in records {
+                self.next_seq = record.seq + 1;
+                self.timeline.push(record.event.describe());
+            }
+        }
+    }
+}

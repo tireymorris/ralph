@@ -1,0 +1,81 @@
+use std::process::ExitCode;
+use std::time::Duration;
+
+use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use iced::{Element, Fill};
+use ralph_app::app::{App, Message};
+use ralph_core::engine::Engine;
+
+const REFRESH: Duration = Duration::from_millis(300);
+
+fn main() -> ExitCode {
+    if let Some(code) = ralph_core::worker::run_if_requested(std::env::args_os()) {
+        return ExitCode::from(code as u8);
+    }
+    let repo = std::env::args_os().nth(1).map_or_else(|| ".".into(), std::path::PathBuf::from);
+    let repo = match std::path::absolute(&repo) {
+        Ok(repo) => repo,
+        Err(error) => {
+            eprintln!("error: {}: {error}", repo.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = iced::application(move || App::new(Engine::open(repo.clone())), update, view)
+        .title("Ralph")
+        .subscription(|_| iced::time::every(REFRESH).map(|_| Message::Tick))
+        .run();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn update(app: &mut App, message: Message) {
+    app.update(message);
+}
+
+fn view(app: &App) -> Element<'_, Message> {
+    let composer = row![
+        text_input("What should Ralph build?", app.prompt())
+            .on_input(Message::PromptChanged)
+            .on_submit(Message::StartPressed)
+            .padding(10),
+        button("Start run").on_press(Message::StartPressed).padding(10),
+    ]
+    .spacing(8);
+
+    let runs = app.run_rows().into_iter().fold(column![].spacing(4), |list, run| {
+        let label = text(format!("{}  {}", run.status, run.prompt)).size(14);
+        let style = if run.selected { button::primary } else { button::secondary };
+        list.push(button(label).width(Fill).style(style).on_press(Message::RunSelected(run.id)))
+    });
+
+    let timeline = app
+        .timeline()
+        .iter()
+        .fold(column![].spacing(2), |lines, line| lines.push(text(line.as_str()).size(14)));
+    let header = row![
+        text(app.selected_status().unwrap_or("no run selected")).size(18).width(Fill),
+        button("Cancel run").on_press_maybe(app.can_cancel().then_some(Message::CancelPressed)),
+    ]
+    .spacing(8);
+
+    let mut page = column![text(app.repo_label()).size(12), composer].spacing(12);
+    if let Some(error) = app.error() {
+        page = page.push(text(error.to_owned()).style(text::danger));
+    }
+    page = page.push(
+        row![
+            scrollable(runs).width(320).height(Fill),
+            column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()]
+                .spacing(8)
+                .width(Fill),
+        ]
+        .spacing(16)
+        .height(Fill),
+    );
+    container(page).padding(16).into()
+}
