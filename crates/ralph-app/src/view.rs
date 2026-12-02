@@ -11,16 +11,18 @@ use crate::app::{App, Entry, Message, RunRow, Step, Tab, Tone};
 
 pub const WINDOW: (f32, f32) = (1280.0, 820.0);
 
-const INK: Color = Color::from_rgb8(0x1F, 0x23, 0x28);
-const MUTED: Color = Color::from_rgb8(0x6B, 0x72, 0x80);
-const CANVAS: Color = Color::from_rgb8(0xF6, 0xF6, 0xF3);
-const SIDEBAR: Color = Color::from_rgb8(0xEC, 0xEB, 0xE6);
-const SURFACE: Color = Color::WHITE;
-const LINE: Color = Color::from_rgb8(0xDF, 0xDD, 0xD6);
-const ACCENT: Color = Color::from_rgb8(0x2F, 0x5B, 0xEA);
-const GOOD: Color = Color::from_rgb8(0x1A, 0x7F, 0x4B);
-const WARN: Color = Color::from_rgb8(0xB4, 0x53, 0x09);
-const BAD: Color = Color::from_rgb8(0xC0, 0x36, 0x2C);
+const INK: Color = Color::from_rgb8(0xE7, 0xE9, 0xEE);
+const MUTED: Color = Color::from_rgb8(0x8B, 0x91, 0x9E);
+const FAINT: Color = Color::from_rgb8(0x5A, 0x60, 0x6D);
+const CANVAS: Color = Color::from_rgb8(0x0D, 0x0E, 0x11);
+const SIDEBAR: Color = Color::from_rgb8(0x09, 0x0A, 0x0C);
+const SURFACE: Color = Color::from_rgb8(0x15, 0x17, 0x1C);
+const RAISED: Color = Color::from_rgb8(0x1D, 0x20, 0x27);
+const LINE: Color = Color::from_rgb8(0x25, 0x29, 0x32);
+const ACCENT: Color = Color::from_rgb8(0x7C, 0x8B, 0xFF);
+const GOOD: Color = Color::from_rgb8(0x3F, 0xCF, 0x8E);
+const WARN: Color = Color::from_rgb8(0xF2, 0xA6, 0x3B);
+const BAD: Color = Color::from_rgb8(0xF0, 0x61, 0x6D);
 
 const BOLD: Font = Font {
     weight: font::Weight::Semibold,
@@ -129,11 +131,13 @@ fn composer(app: &App) -> Element<'_, Message> {
         .label("Run without stopping for questions or approvals")
         .size(16)
         .text_size(13)
+        .style(tick)
         .on_toggle(Message::AutoToggled);
     let pause = checkbox(app.pause())
         .label("Pause after each slice")
         .size(16)
         .text_size(13)
+        .style(tick)
         .on_toggle(Message::PauseToggled);
     let mut content = column![row![input, start].spacing(8), row![auto, pause].spacing(20)].spacing(10);
     if let Some(error) = app.error() {
@@ -177,9 +181,9 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         header = header.push(cancel);
     }
     let steps = Row::with_children(app.steps().into_iter().map(|(name, step)| chip(name, step)))
-        .spacing(6)
+        .spacing(2)
         .wrap()
-        .vertical_spacing(6);
+        .vertical_spacing(2);
 
     let mut main = column![].spacing(16).width(Fill).height(Fill);
     if let Some(error) = &state.error {
@@ -201,20 +205,19 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
 }
 
 fn chip<'a>(name: String, step: Step) -> Element<'a, Message> {
-    let (ink, fill, edge) = match step {
-        Step::Done => (GOOD, tint(GOOD), tint(GOOD)),
-        Step::Current => (Color::WHITE, ACCENT, ACCENT),
-        Step::Failed => (Color::WHITE, BAD, BAD),
-        Step::Pending => (MUTED, Color::TRANSPARENT, LINE),
+    let (mark, ink, fill) = match step {
+        Step::Done => (GOOD, MUTED, Color::TRANSPARENT),
+        Step::Current => (ACCENT, INK, tint(ACCENT)),
+        Step::Failed => (BAD, INK, tint(BAD)),
+        Step::Pending => (LINE, FAINT, Color::TRANSPARENT),
     };
-    container(text(name).size(12).color(ink))
-        .padding([4, 10])
+    container(row![dot(mark), text(name).size(12).color(ink)].spacing(6).align_y(Center))
+        .padding([4, 9])
         .style(move |_| container::Style {
             background: Some(fill.into()),
             border: Border {
-                color: edge,
-                width: 1.0,
                 radius: 999.0.into(),
+                ..Border::default()
             },
             ..container::Style::default()
         })
@@ -245,7 +248,7 @@ fn question_form<'a>(questions: &'a [String], answers: &'a [String]) -> Element<
         row![space::horizontal(), send],
     ]
     .spacing(12);
-    card(content).style(|_| raised(WARN)).into()
+    card(content).style(|_| raised(Color { a: 0.55, ..WARN })).into()
 }
 
 fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
@@ -260,7 +263,7 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
     let style = markdown::Style {
         inline_code_color: INK,
         inline_code_highlight: markdown::Highlight {
-            background: CANVAS.into(),
+            background: RAISED.into(),
             border: Border {
                 color: LINE,
                 width: 1.0,
@@ -296,7 +299,10 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         row![feedback, revise, approve].spacing(8),
     ]
     .spacing(12);
-    card(content).height(FillPortion(3)).style(|_| raised(WARN)).into()
+    card(content)
+        .height(FillPortion(3))
+        .style(|_| raised(Color { a: 0.55, ..WARN }))
+        .into()
 }
 
 struct Document;
@@ -359,8 +365,8 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
         Tone::Phase => container(text(entry.text.to_uppercase()).size(11).font(BOLD).color(ACCENT))
             .padding(iced::Padding::ZERO.top(8))
             .into(),
-        Tone::Plain => text(entry.text.as_str()).size(13).into(),
-        Tone::Quiet => text(entry.text.as_str()).size(12).color(MUTED).into(),
+        Tone::Plain => text(entry.text.as_str()).size(12).font(Font::MONOSPACE).color(INK).into(),
+        Tone::Quiet => text(entry.text.as_str()).size(12).color(FAINT).into(),
         Tone::Good => marked(GOOD, INK),
         Tone::Bad => marked(BAD, BAD),
         Tone::Wait => marked(WARN, WARN),
@@ -593,7 +599,7 @@ fn clipped(text: &str, limit: usize) -> String {
 }
 
 fn heading<'a>(title: &'a str) -> Element<'a, Message> {
-    text(title.to_uppercase()).size(11).font(BOLD).color(MUTED).into()
+    text(title.to_uppercase()).size(10).font(BOLD).color(FAINT).into()
 }
 
 fn link<'a>(label: impl text::IntoFragment<'a>, target: &str) -> Element<'a, Message> {
@@ -612,7 +618,7 @@ fn scroll<'a>(content: impl Into<Element<'a, Message>>) -> Scrollable<'a, Messag
             let mut style = scrollable::default(theme, status);
             let held = matches!(status, scrollable::Status::Dragged { .. } | scrollable::Status::Hovered { .. });
             style.vertical_rail.background = None;
-            style.vertical_rail.scroller.background = if held { MUTED } else { LINE }.into();
+            style.vertical_rail.scroller.background = if held { FAINT } else { LINE }.into();
             style.vertical_rail.scroller.border = Border {
                 radius: 3.0.into(),
                 ..Border::default()
@@ -658,14 +664,14 @@ fn raised(edge: Color) -> container::Style {
         border: Border {
             color: edge,
             width: 1.0,
-            radius: 10.0.into(),
+            radius: 12.0.into(),
         },
         ..container::Style::default()
     }
 }
 
 fn tint(color: Color) -> Color {
-    Color { a: 0.12, ..color }
+    Color { a: 0.16, ..color }
 }
 
 fn solid(color: Color, status: button::Status) -> button::Style {
@@ -675,7 +681,7 @@ fn solid(color: Color, status: button::Status) -> button::Style {
     };
     button::Style {
         background: Some(Background::Color(Color { a: shade, ..color })),
-        text_color: Color::WHITE,
+        text_color: CANVAS,
         border: Border {
             radius: 8.0.into(),
             ..Border::default()
@@ -687,10 +693,10 @@ fn solid(color: Color, status: button::Status) -> button::Style {
 fn outline(color: Color, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(if hovered { tint(color) } else { SURFACE }.into()),
+        background: Some(if hovered { tint(color) } else { Color::TRANSPARENT }.into()),
         text_color: color,
         border: Border {
-            color: if color == INK { LINE } else { color },
+            color: if color == INK { LINE } else { Color { a: 0.45, ..color } },
             width: 1.0,
             radius: 8.0.into(),
         },
@@ -701,8 +707,8 @@ fn outline(color: Color, status: button::Status) -> button::Style {
 fn toggle(selected: bool, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     let fill = match (selected, hovered) {
-        (true, _) => SURFACE,
-        (false, true) => Color { a: 0.5, ..SURFACE },
+        (true, _) => RAISED,
+        (false, true) => SURFACE,
         (false, false) => Color::TRANSPARENT,
     };
     button::Style {
@@ -717,11 +723,30 @@ fn toggle(selected: bool, status: button::Status) -> button::Style {
     }
 }
 
+fn tick(_: &Theme, status: checkbox::Status) -> checkbox::Style {
+    let checked = matches!(
+        status,
+        checkbox::Status::Active { is_checked: true } | checkbox::Status::Hovered { is_checked: true }
+    );
+    checkbox::Style {
+        background: if checked { ACCENT } else { CANVAS }.into(),
+        icon_color: CANVAS,
+        border: Border {
+            color: if checked { ACCENT } else { LINE },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        text_color: Some(MUTED),
+    }
+}
+
 fn field(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let base = text_input::default(theme, status);
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
-        background: SURFACE.into(),
+        background: CANVAS.into(),
+        value: INK,
+        selection: tint(ACCENT),
         border: Border {
             color: if focused { ACCENT } else { LINE },
             width: 1.0,
