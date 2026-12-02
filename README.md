@@ -43,6 +43,8 @@ ralph fragment show <name>
 ralph-app [repo]                # desktop app for the same runs and settings
 ```
 
+To see every screen of the app without opening it, `RALPH_SCREENS_DIR=<dir> cargo test -p ralph-app --test screens` drives it through a mock run and writes a picture of each state.
+
 `--repo <path>` picks the repository (default: current directory). `--json` prints machine-readable output.
 
 Agent phases run Claude Code by default (`claude --print`, with permission prompts skipped inside the run's worktree). `RALPH_RUNNER` or `runner` in the config picks another: a custom one from `[runners]`, or `mock` for trying things out (`RALPH_MOCK_LINES`, `RALPH_MOCK_DELAY_MS`).

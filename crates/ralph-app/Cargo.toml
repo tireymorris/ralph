@@ -8,10 +8,12 @@ license.workspace = true
 ralph-core.workspace = true
 anyhow.workspace = true
 iced.workspace = true
+open.workspace = true
 
 [dev-dependencies]
 ralph-core = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
+iced_test.workspace = true
 
 [lints]
 workspace = true

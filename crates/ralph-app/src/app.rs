@@ -1,9 +1,79 @@
 use std::path::PathBuf;
 
+use iced::widget::markdown;
 use ralph_core::command::{Capability, Command, Outcome};
 use ralph_core::engine::Engine;
+use ralph_core::event::Event;
 use ralph_core::id::RunId;
-use ralph_core::state::{Demo, RunSummary, Waiting};
+use ralph_core::state::{Demo, RunState, RunSummary, Status, Waiting};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Runs,
+    Repository,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Done,
+    Current,
+    Failed,
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Phase,
+    Plain,
+    Quiet,
+    Good,
+    Bad,
+    Wait,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub tone: Tone,
+    pub text: String,
+}
+
+impl Entry {
+    fn of(event: &Event) -> Option<Self> {
+        if matches!(event, Event::PhaseCompleted { .. } | Event::RunCreated { .. }) {
+            return None;
+        }
+        let described = event.describe();
+        let first_line = || described.lines().next().unwrap_or_default().trim_end_matches(':').to_owned();
+        let (tone, text) = match event {
+            Event::PhaseStarted { phase, .. } => (Tone::Phase, phase.clone()),
+            Event::Output { text } if text.starts_with("skipped:") => (Tone::Quiet, described),
+            Event::Output { .. } => (Tone::Plain, described),
+            Event::RunCompleted | Event::Approved { .. } | Event::QuestionsAnswered { .. } | Event::DifferencesAccepted { .. } => {
+                (Tone::Good, described)
+            }
+            Event::PullRequestOpened { .. } | Event::DemoUploaded { .. } => (Tone::Good, described),
+            Event::CheckFinished { passed, expect, .. } => {
+                let as_expected = *passed == (*expect == ralph_core::event::Expect::Pass);
+                (if as_expected { Tone::Good } else { Tone::Bad }, first_line())
+            }
+            Event::FlowReplayed { failure, target, .. } => {
+                let tone = if failure.is_none() {
+                    Tone::Good
+                } else if target == "base" {
+                    Tone::Quiet
+                } else {
+                    Tone::Bad
+                };
+                (tone, first_line())
+            }
+            Event::RunFailed { .. } | Event::RunCancelled | Event::CancelRequested => (Tone::Bad, described),
+            Event::QuestionsAsked { .. } | Event::ApprovalRequested { .. } => (Tone::Wait, first_line()),
+            Event::RevisionRequested { .. } | Event::RecoveryStarted { .. } => (Tone::Wait, described),
+            _ => (Tone::Quiet, described),
+        };
+        Some(Self { tone, text })
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -19,6 +89,8 @@ pub enum Message {
     ApprovePressed,
     RunSelected(RunId),
     FragmentSelected(String),
+    TabSelected(Tab),
+    Opened(String),
     Tick,
 }
 
@@ -35,6 +107,10 @@ pub struct App {
     runs: Vec<RunSummary>,
     selected: Option<RunId>,
     timeline: Vec<String>,
+    log: Vec<Entry>,
+    review: Option<(String, Vec<markdown::Item>)>,
+    phases: Vec<String>,
+    tab: Tab,
     next_seq: u64,
     prompt: String,
     auto: bool,
@@ -57,6 +133,10 @@ impl App {
             runs: Vec::new(),
             selected: None,
             timeline: Vec::new(),
+            log: Vec::new(),
+            review: None,
+            phases: Vec::new(),
+            tab: Tab::Runs,
             next_seq: 0,
             prompt: String::new(),
             auto: false,
@@ -155,18 +235,64 @@ impl App {
             }
             Message::RunSelected(run) => {
                 self.viewed_fragment = None;
+                self.tab = Tab::Runs;
                 self.select(run);
             }
             Message::FragmentSelected(name) => match self.engine.fragments().and_then(|fragments| fragments.get(&name)) {
-                Ok(fragment) => self.viewed_fragment = Some((fragment.name, fragment.text)),
+                Ok(fragment) => {
+                    self.viewed_fragment = Some((fragment.name, fragment.text));
+                    self.tab = Tab::Repository;
+                }
                 Err(error) => self.error = Some(error.to_string()),
             },
+            Message::TabSelected(tab) => self.tab = tab,
+            Message::Opened(target) => self.error = open::that_detached(&target).err().map(|error| format!("{target}: {error}")),
             Message::Tick => self.refresh(),
         }
     }
 
     pub fn prompt(&self) -> &str {
         &self.prompt
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn log(&self) -> &[Entry] {
+        &self.log
+    }
+
+    pub fn review(&self) -> Option<&[markdown::Item]> {
+        self.review.as_ref().map(|(_, items)| items.as_slice())
+    }
+
+    pub fn selected_state(&self) -> Option<&RunState> {
+        self.selected_run().map(|run| &run.state)
+    }
+
+    pub fn steps(&self) -> Vec<(String, Step)> {
+        let Some(state) = self.selected_state() else {
+            return Vec::new();
+        };
+        let finished = state.status == Status::Completed;
+        let stopped = state.status.is_terminal() && !finished;
+        let current = state
+            .phase
+            .as_ref()
+            .and_then(|phase| self.phases.iter().position(|name| name == phase));
+        let step = |index: usize| match current {
+            _ if finished => Step::Done,
+            Some(current) if index < current => Step::Done,
+            Some(current) if index == current && stopped => Step::Failed,
+            Some(current) if index == current => Step::Current,
+            _ => Step::Pending,
+        };
+        self.phases
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), step(index)))
+            .collect()
     }
 
     pub fn auto(&self) -> bool {
@@ -303,6 +429,7 @@ impl App {
     fn select(&mut self, run: RunId) {
         self.selected = Some(run);
         self.timeline.clear();
+        self.log.clear();
         self.next_seq = 0;
         self.refresh();
     }
@@ -313,7 +440,10 @@ impl App {
             Err(error) => vec![error.to_string()],
         };
         self.pipeline_lines = match self.engine.pipeline() {
-            Ok(pipeline) => pipeline.describe(),
+            Ok(pipeline) => {
+                self.phases = pipeline.phases.iter().map(|phase| phase.name.clone()).collect();
+                pipeline.describe()
+            }
             Err(error) => vec![error.to_string()],
         };
         self.environment_lines = match self.engine.environment() {
@@ -336,10 +466,21 @@ impl App {
             _ => 0,
         };
         self.answers.resize(questions, String::new());
+        let content = match self.waiting() {
+            Some(Waiting::Approval { content, .. }) => Some(content.clone()),
+            _ => None,
+        };
+        if content.as_ref() != self.review.as_ref().map(|(source, _)| source) {
+            self.review = content.map(|content| {
+                let items = markdown::parse(&content).collect();
+                (content, items)
+            });
+        }
         let Some(run) = &self.selected else { return };
         if let Ok(records) = self.engine.events(run, self.next_seq) {
             for record in records {
                 self.next_seq = record.seq + 1;
+                self.log.extend(Entry::of(&record.event));
                 self.timeline.push(record.event.describe());
             }
         }

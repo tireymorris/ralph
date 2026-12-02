@@ -202,7 +202,10 @@ impl Event {
                 snapshots,
                 failure: None,
                 ..
-            } => format!("flow {flow} passed on the {target} ({} snapshots)", snapshots.len()),
+            } => {
+                let noun = if snapshots.len() == 1 { "snapshot" } else { "snapshots" };
+                format!("flow {flow} passed on the {target} ({} {noun})", snapshots.len())
+            }
             Event::FlowReplayed {
                 flow,
                 target,
@@ -232,7 +235,10 @@ impl Event {
                 let lines: Vec<String> = differences.iter().map(Sorted::describe).collect();
                 format!("differences between before and after the change:\n{}", lines.join("\n"))
             }
-            Event::DifferencesAccepted { ids, .. } => format!("accepted {} differences", ids.len()),
+            Event::DifferencesAccepted { ids, .. } => {
+                let noun = if ids.len() == 1 { "difference" } else { "differences" };
+                format!("accepted {} {noun}", ids.len())
+            }
             Event::RecoveryStarted {
                 command,
                 attempt,

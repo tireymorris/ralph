@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ralph_app::app::{App, Message};
+use ralph_app::app::{App, Message, Step, Tab, Tone};
 use ralph_core::command::Capability;
 use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::runner::MockRunner;
@@ -267,6 +267,56 @@ fn a_runs_demo_is_listed_with_its_files() {
     assert_eq!(app.demo_lines()[0], "tour");
     assert!(app.demo_lines()[1].ends_with("transcript.txt"));
     assert!(app.gallery().is_empty(), "a demo of commands has no pictures");
+}
+
+#[test]
+fn the_phases_of_the_selected_run_show_how_far_it_has_come() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = interactive_app(&dir, MockRunner::with_lines(["x"]));
+    assert!(app.steps().is_empty());
+
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+
+    let steps = app.steps();
+    assert_eq!((steps[0].0.as_str(), steps[0].1), ("clarify", Step::Done));
+    assert_eq!((steps[1].0.as_str(), steps[1].1), ("design", Step::Current));
+    assert_eq!(steps.last().map(|step| step.1), Some(Step::Pending));
+}
+
+#[test]
+fn the_activity_log_marks_phases_and_keeps_long_documents_out() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = interactive_app(&dir, MockRunner::with_lines(["reading the code"]));
+
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+
+    let log = app.log();
+    assert!(log.iter().any(|entry| entry.tone == Tone::Phase && entry.text == "design"));
+    assert!(
+        log.iter()
+            .any(|entry| entry.tone == Tone::Plain && entry.text == "reading the code")
+    );
+    let waiting = log.last().unwrap();
+    assert_eq!(
+        (waiting.tone, waiting.text.as_str()),
+        (Tone::Wait, "waiting for approval of the design")
+    );
+    assert!(app.review().is_some(), "the document itself is shown in the review card");
+}
+
+#[test]
+fn the_repository_settings_have_their_own_tab() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    assert_eq!(app.tab(), Tab::Runs);
+
+    app.update(Message::FragmentSelected("tdd".into()));
+    assert_eq!(app.tab(), Tab::Repository);
+
+    app.update(Message::TabSelected(Tab::Runs));
+    assert_eq!(app.tab(), Tab::Runs);
 }
 
 #[test]

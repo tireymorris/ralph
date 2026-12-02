@@ -48,7 +48,7 @@ pub fn describe(slices: &[Slice]) -> String {
         .enumerate()
         .map(|(index, slice)| {
             let tests: Vec<String> = slice.tests.iter().map(|test| format!("   - {test}")).collect();
-            format!("{}. {}\n   {}\n{}", index + 1, slice.name, slice.outcome, tests.join("\n"))
+            format!("{}. {}  \n   {}\n{}", index + 1, slice.name, slice.outcome, tests.join("\n"))
         })
         .collect();
     listed.join("\n")
