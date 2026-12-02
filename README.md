@@ -6,11 +6,32 @@ v2 is a rebuild in Rust. The v1 Go implementation lives on `main`.
 
 ## Install
 
+You need [Rust](https://rustup.rs) 1.90 or newer and git. Then:
+
 ```bash
-cargo install --git https://github.com/tireymorris/ralph --branch v2 ralph-cli ralph-app
+cargo install --locked --git https://github.com/tireymorris/ralph --branch v2 ralph-cli ralph-app
 ```
 
-This gives you `ralph` (CLI, for agents and scripts) and `ralph-app` (desktop app, for people). Both drive the same engine and render the same descriptions of a run, and tests fail when either lacks something the engine can do.
+This builds and installs two programs into `~/.cargo/bin` (a couple of minutes the first time): `ralph`, the CLI for agents and scripts, and `ralph-app`, the desktop app for people. Run the same command again to update, and `cargo uninstall ralph-cli ralph-app` to remove them. If `ralph` is not found afterwards, add `~/.cargo/bin` to your `PATH`.
+
+Ralph drives other tools as it works. Install the ones for the parts you want:
+
+| Tool | Needed for |
+|------|------------|
+| [Claude Code](https://claude.com/claude-code) (`claude`), signed in | The agents. Or point `runner` at another agent, see Customizing. |
+| [GitHub CLI](https://cli.github.com) (`gh`), signed in | Opening the draft pull requests. |
+| Chrome or Chromium | Flows that use a browser. |
+| `ffmpeg` | The demo video. Without it you still get screenshots and a transcript. |
+
+To check the install without spending anything on agents, try a run with the built-in mock agent in any git repository:
+
+```bash
+ralph --version
+RALPH_RUNNER=mock ralph start --auto "try it"     # prints a run id
+ralph watch <id>                                  # ends with "completed"
+```
+
+Ralph keeps its state in `.ralph/state/` inside the repository and hides it from git itself; there is nothing else to set up.
 
 ## Use
 

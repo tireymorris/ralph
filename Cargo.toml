@@ -5,6 +5,7 @@ members = ["crates/ralph-core", "crates/ralph-cli", "crates/ralph-app"]
 [workspace.package]
 version = "2.0.0-alpha.0"
 edition = "2024"
+rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/tireymorris/ralph"
 
