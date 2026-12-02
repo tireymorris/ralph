@@ -18,6 +18,7 @@ const POLL: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 const WINDOW: (u32, u32) = (1280, 900);
 const FRAME_QUALITY: u32 = 80;
+const FIRST_FRAME_WAITS: u32 = 30;
 const FINDERS: &str = include_str!("chrome.js");
 
 pub struct Chrome {
@@ -154,8 +155,13 @@ impl Page for ChromePage {
         let camera = std::thread::spawn(move || {
             let mut count = 0;
             let mut closing = video::CLOSING_FRAMES;
+            let mut patience = FIRST_FRAME_WAITS;
             while closing > 0 {
-                if stopped.load(Ordering::Relaxed) {
+                let empty = latest.lock().is_ok_and(|latest| latest.is_none());
+                if stopped.load(Ordering::Relaxed) && empty && patience > 0 {
+                    patience -= 1;
+                    std::thread::sleep(video::FRAME_INTERVAL);
+                } else if stopped.load(Ordering::Relaxed) {
                     closing -= 1;
                 } else {
                     std::thread::sleep(video::FRAME_INTERVAL);
