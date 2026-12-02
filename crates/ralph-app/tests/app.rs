@@ -168,7 +168,7 @@ fn the_pipeline_is_shown() {
 
     assert_eq!(
         app.pipeline_lines()[1],
-        "plan: agent, prompt fragment plan, writes the plan, waits for approval"
+        "design: agent, prompt fragment design, writes the design, waits for approval"
     );
 }
 
@@ -180,7 +180,7 @@ fn every_engine_capability_has_a_place_in_the_app() {
 }
 
 #[test]
-fn questions_are_answered_in_the_app_before_the_plan_is_written() {
+fn questions_are_answered_in_the_app_before_the_design_is_written() {
     let dir = ralph_core::testkit::git_repo();
     let runner = MockRunner::with_lines(["x"]).writing("clarify-questions", "- Which database?\n- Behind a flag?\n");
     let mut app = interactive_app(&dir, runner.clone());
@@ -199,13 +199,13 @@ fn questions_are_answered_in_the_app_before_the_plan_is_written() {
 }
 
 #[test]
-fn a_plan_can_be_sent_back_and_then_approved_in_the_app() {
+fn a_design_can_be_sent_back_and_then_approved_in_the_app() {
     let dir = ralph_core::testkit::git_repo();
-    let runner = MockRunner::with_lines(["x"]).writing("plan", "1. add the thing\n");
+    let runner = MockRunner::with_lines(["x"]);
     let mut app = interactive_app(&dir, runner.clone());
     start(&mut app);
     tick_until(&mut app, waiting_for_approval);
-    assert!(app.timeline().last().unwrap().contains("1. add the thing"));
+    assert!(app.timeline().last().unwrap().contains("mock architecture"));
 
     app.update(Message::FeedbackChanged("smaller steps".into()));
     app.update(Message::RevisePressed);

@@ -23,7 +23,7 @@ ralph run start "add a thing"   # start a run and print its id
 ralph run start --auto "..."    # same, without stopping for questions or approvals
 ralph run watch <id>            # stream events; exit 0 completed, 1 failed, 2 waiting for a reply
 ralph run answer <id> "a" "b"   # answer the run's questions, in order
-ralph run approve <id>          # approve the plan, or the pull request before it is pushed
+ralph run approve <id>          # approve the design, or the pull request before it is pushed
 ralph run revise <id> "..."     # send either back with feedback
 ralph run list
 ralph run show <id>
@@ -44,17 +44,17 @@ Agent phases run Claude Code by default (`claude --print`, with permission promp
 Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touch your checkout or each other. Ralph then walks the pipeline:
 
 1. `clarify`: an agent reads the code and writes down questions only a person can answer. The run waits for the answers (it moves on by itself when there are none).
-2. `plan`: an agent writes a plan. The run waits until you approve it or send it back with feedback, as many times as you like.
+2. `design`: an agent writes the design: outcome, architecture, program design, alternatives, risks, test strategy, and whether the change has a user interface. Ralph sends a design with a missing part straight back to the agent. The run then waits until you approve it or send it back with feedback, as many times as you like.
 3. `tests`: an agent writes the tests for the change and nothing else.
 4. `red`: Ralph runs the test command and requires it to fail, which proves the tests test something. If it passes, the tests go back to the agent. This gate is skipped when the agent found nothing to test and changed nothing.
-5. `implement`: an agent makes the change, following the answers and the approved plan, until the tests pass.
+5. `implement`: an agent makes the change, following the answers and the approved design, until the tests pass.
 6. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command goes back to an agent with its output, up to three times; after that the run fails with the output.
 
 7. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
 8. `recheck`: the checks run again if the review changed anything.
 9. `publish`: an agent writes the pull request title and description. The run waits until you approve them or send them back. On approval Ralph pushes the branch and opens a draft pull request with `gh`. This phase is skipped when the repository has no `origin` remote or the run made no commits.
 
-`--auto` (or the checkbox in the app) skips the questions and approves the plan. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
+`--auto` (or the checkbox in the app) skips the questions and approves the design. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
 
 State lives in `.ralph/state/` (runs, logs, worktrees), which Ralph excludes from git locally.
 
@@ -83,10 +83,11 @@ kind = "ask"                    # an agent writes questions; the run waits for a
 prompt = "clarify"              # a fragment name
 
 [[pipeline]]
-name = "plan"
+name = "design"
 kind = "agent"
-prompt = "plan"
-produces = "plan"               # the agent must write this; later prompts can read it
+prompt = "design"
+produces = "design"             # the agent must write this; later prompts can read it
+requires = ["## Risks"]         # lines it must contain, or it goes back to the agent
 approve = true                  # wait for approval before going on
 
 [[pipeline]]
@@ -141,7 +142,7 @@ Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md`
 | `artifact_path` | where this phase must write what it `produces` (or its questions) |
 | `artifacts.<name>` | what earlier phases produced; an `ask` phase stores its questions and answers under its own name |
 | `base`, `branch` | the commit the run started from and the run's branch |
-| `feedback` | the reviewer's feedback when a plan or a pull request description is sent back |
+| `feedback` | the reviewer's feedback when a design or a pull request description is sent back |
 | `failure` | in a gate's `fix` fragment: the `command` name, the command line it `run`, and its `output` |
 
 ## Development

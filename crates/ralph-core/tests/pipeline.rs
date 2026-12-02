@@ -66,7 +66,7 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
         phases,
         [
             "clarify",
-            "plan",
+            "design",
             "tests",
             "red",
             "implement",
@@ -81,7 +81,7 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
         phases_started(&events),
         [
             "clarify",
-            "plan",
+            "design",
             "tests",
             "red",
             "implement",

@@ -25,6 +25,7 @@ use crate::workspace::{Setup, Workspace};
 pub const WORKER_ARG: &str = "__worker";
 const CHECK_POLL: Duration = Duration::from_millis(50);
 const OUTPUT_TAIL_LINES: usize = 40;
+const COMPLETION_ATTEMPTS: u32 = 2;
 
 enum Stop {
     Cancelled,
@@ -140,8 +141,9 @@ impl Worker<'_> {
                 PhaseKind::Agent {
                     prompt: fragment,
                     produces,
+                    requires,
                     approve,
-                } => self.agent_phase(&brief, fragment, produces.as_deref(), *approve && !auto, &mut artifacts)?,
+                } => self.agent_phase(&brief, fragment, produces.as_deref(), requires, *approve && !auto, &mut artifacts)?,
                 PhaseKind::Review {
                     prompt: fragment,
                     fix,
@@ -166,16 +168,31 @@ impl Worker<'_> {
         brief: &Brief<'_>,
         fragment: &str,
         produces: Option<&str>,
+        requires: &[String],
         approve: bool,
         artifacts: &mut Artifacts,
     ) -> std::result::Result<(), Stop> {
         let mut feedback: Option<String> = None;
+        let mut completions = 0;
         loop {
             let content = self.produce(brief, fragment, produces, feedback.as_deref(), artifacts)?;
             let (Some(artifact), Some(content)) = (produces, content) else {
                 return Ok(());
             };
             artifacts.insert(artifact.to_owned(), content.clone());
+            let missing = missing_parts(&content, requires);
+            if !missing.is_empty() {
+                let missing = missing.join(", ");
+                if completions == COMPLETION_ATTEMPTS {
+                    return Err(Stop::Failed(format!("{}: the {artifact} is still missing {missing}", brief.phase)));
+                }
+                completions += 1;
+                self.note(&format!("the {artifact} is missing {missing}; sending it back"))?;
+                feedback = Some(format!(
+                    "The document is missing these required parts: {missing}. Add them and keep the rest."
+                ));
+                continue;
+            }
             if !approve {
                 return Ok(());
             }
@@ -326,7 +343,7 @@ impl Worker<'_> {
         if publish.approve {
             self.note(&format!("approving will push {} to {remote} and run {program}", brief.branch))?;
         }
-        self.agent_phase(brief, &publish.prompt, Some(PULL_REQUEST), publish.approve, artifacts)?;
+        self.agent_phase(brief, &publish.prompt, Some(PULL_REQUEST), &[], publish.approve, artifacts)?;
 
         let description = artifacts.get(PULL_REQUEST).map(String::as_str).unwrap_or_default().trim();
         let (title, body) = description.split_once('\n').unwrap_or((description, ""));
@@ -455,6 +472,15 @@ impl Worker<'_> {
         }
         self.cancel_seen.get()
     }
+}
+
+fn missing_parts<'a>(content: &str, requires: &'a [String]) -> Vec<&'a str> {
+    let has = |part: &str| {
+        content
+            .lines()
+            .any(|line| line.trim_start().to_lowercase().starts_with(&part.to_lowercase()))
+    };
+    requires.iter().map(String::as_str).filter(|part| !has(part)).collect()
 }
 
 fn list_items(text: &str) -> Vec<String> {

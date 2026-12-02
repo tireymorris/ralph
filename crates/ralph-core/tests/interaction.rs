@@ -10,7 +10,7 @@ use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::error::Error;
 use ralph_core::event::Event;
 use ralph_core::id::RunId;
-use ralph_core::runner::MockRunner;
+use ralph_core::runner::{MOCK_DESIGN, MockRunner};
 use ralph_core::state::{RunState, Status, Waiting};
 use ralph_core::testkit::git_repo;
 
@@ -39,9 +39,7 @@ fn settle(engine: &Engine, run: &RunId) -> RunState {
 }
 
 fn asking() -> MockRunner {
-    MockRunner::with_lines(["x"])
-        .writing("clarify-questions", QUESTIONS)
-        .writing("plan", "1. add the thing\n")
+    MockRunner::with_lines(["x"]).writing("clarify-questions", QUESTIONS)
 }
 
 #[test]
@@ -74,7 +72,7 @@ fn a_run_asks_its_questions_and_uses_the_answers() {
 }
 
 #[test]
-fn a_run_with_no_questions_goes_straight_to_the_plan() {
+fn a_run_with_no_questions_goes_straight_to_the_design() {
     let repo = git_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]).writing("clarify-questions", ""));
     let run = start(&engine, false);
@@ -85,9 +83,9 @@ fn a_run_with_no_questions_goes_straight_to_the_plan() {
 }
 
 #[test]
-fn an_approved_plan_is_handed_to_the_implementation() {
+fn an_approved_design_is_handed_to_the_implementation() {
     let repo = git_repo();
-    let runner = MockRunner::with_lines(["x"]).writing("plan", "1. add the thing\n");
+    let runner = MockRunner::with_lines(["x"]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
 
@@ -95,9 +93,9 @@ fn an_approved_plan_is_handed_to_the_implementation() {
     assert_eq!(
         state.waiting,
         Some(Waiting::Approval {
-            phase: "plan".into(),
-            artifact: "plan".into(),
-            content: "1. add the thing\n".into(),
+            phase: "design".into(),
+            artifact: "design".into(),
+            content: MOCK_DESIGN.into(),
         })
     );
 
@@ -106,11 +104,11 @@ fn an_approved_plan_is_handed_to_the_implementation() {
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert_eq!(state.waiting, None);
-    assert!(runner.prompts().pop().unwrap().contains("1. add the thing"));
+    assert!(runner.prompts().pop().unwrap().contains("mock architecture"));
 }
 
 #[test]
-fn requested_changes_send_the_plan_back_with_the_feedback() {
+fn requested_changes_send_the_design_back_with_the_feedback() {
     let repo = git_repo();
     let runner = MockRunner::with_lines(["x"]);
     let engine = engine(repo.path(), &runner);
@@ -134,7 +132,7 @@ fn requested_changes_send_the_plan_back_with_the_feedback() {
 }
 
 #[test]
-fn an_auto_run_asks_nothing_and_approves_its_own_plan() {
+fn an_auto_run_asks_nothing_and_approves_its_own_design() {
     let repo = git_repo();
     let runner = asking();
     let engine = engine(repo.path(), &runner);
@@ -200,7 +198,7 @@ fn a_waiting_run_can_be_cancelled() {
 }
 
 #[test]
-fn an_agent_that_does_not_write_its_plan_fails_the_run() {
+fn an_agent_that_does_not_write_its_design_fails_the_run() {
     let repo = git_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]).writing_nothing());
     let run = start(&engine, true);
@@ -208,7 +206,7 @@ fn an_agent_that_does_not_write_its_plan_fails_the_run() {
     let state = engine.wait_until_finished(&run, WAIT).unwrap();
 
     assert_eq!(state.status, Status::Failed);
-    assert!(state.error.unwrap().contains("plan"));
+    assert!(state.error.unwrap().contains("design"));
 }
 
 #[test]

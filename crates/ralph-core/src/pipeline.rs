@@ -10,6 +10,15 @@ use crate::profile::Profile;
 
 const DEFAULT_CHECKS: [&str; 3] = ["format", "lint", "test"];
 const DEFAULT_ATTEMPTS: u32 = 3;
+const DESIGN_PARTS: [&str; 7] = [
+    "## Outcome",
+    "## Architecture",
+    "## Program design",
+    "## Alternatives",
+    "## Risks",
+    "## Test strategy",
+    "User interface:",
+];
 const DEFAULT_ROUNDS: u32 = 2;
 const DEFAULT_REMOTE: &str = "origin";
 pub const PULL_REQUEST: &str = "pull-request";
@@ -37,6 +46,7 @@ pub struct RawPhase {
     pub kind: String,
     pub prompt: Option<String>,
     pub produces: Option<String>,
+    pub requires: Option<Vec<String>>,
     pub approve: Option<bool>,
     pub commands: Option<Vec<String>>,
     pub skip_missing: Option<bool>,
@@ -63,6 +73,8 @@ pub enum PhaseKind {
         prompt: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         produces: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        requires: Vec<String>,
         approve: bool,
     },
     Ask {
@@ -155,6 +167,12 @@ impl Pipeline {
                             "phase {name:?}: `approve` needs `produces`, the name of what the agent writes for review"
                         )));
                     }
+                    let requires = phase.requires.clone().unwrap_or_default();
+                    if !requires.is_empty() && phase.produces.is_none() {
+                        return Err(invalid(format!(
+                            "phase {name:?}: `requires` needs `produces`, the name of what the agent writes"
+                        )));
+                    }
                     if let Some(artifact) = &phase.produces {
                         if !is_name(artifact) {
                             return Err(invalid(format!(
@@ -170,6 +188,7 @@ impl Pipeline {
                     PhaseKind::Agent {
                         prompt: fragment("an agent")?,
                         produces: phase.produces.clone(),
+                        requires,
                         approve,
                     }
                 }
@@ -276,10 +295,11 @@ impl Pipeline {
             phases: vec![
                 phase("clarify", PhaseKind::Ask { prompt: "clarify".into() }),
                 phase(
-                    "plan",
+                    "design",
                     PhaseKind::Agent {
-                        prompt: "plan".into(),
-                        produces: Some("plan".into()),
+                        prompt: "design".into(),
+                        produces: Some("design".into()),
+                        requires: DESIGN_PARTS.map(str::to_owned).to_vec(),
                         approve: true,
                     },
                 ),
@@ -288,6 +308,7 @@ impl Pipeline {
                     PhaseKind::Agent {
                         prompt: "write-tests".into(),
                         produces: None,
+                        requires: Vec::new(),
                         approve: false,
                     },
                 ),
@@ -307,6 +328,7 @@ impl Pipeline {
                     PhaseKind::Agent {
                         prompt: "implement".into(),
                         produces: None,
+                        requires: Vec::new(),
                         approve: false,
                     },
                 ),
@@ -358,7 +380,9 @@ impl Pipeline {
             .iter()
             .map(|phase| {
                 let detail = match &phase.kind {
-                    PhaseKind::Agent { prompt, produces, approve } => {
+                    PhaseKind::Agent {
+                        prompt, produces, approve, ..
+                    } => {
                         let writes = produces
                             .as_ref()
                             .map(|artifact| format!(", writes the {artifact}"))

@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::config::RepoConfig;
 use crate::process;
 
+pub const MOCK_DESIGN: &str = "## Outcome\nmock outcome\n\n## Architecture\nmock architecture\n\n## Program design\nmock program design\n\n## Alternatives\nnone\n\n## Risks\nnone\n\n## Test strategy\nmock tests\n\nUser interface: no\n";
 pub const RUNNER_ENV: &str = "RALPH_RUNNER";
 const DEFAULT_RUNNER: &str = "claude";
 const BUILT_IN: [&str; 2] = ["claude", "mock"];
@@ -102,10 +103,13 @@ impl MockRunner {
             *count - 1
         });
         let in_turn = self.turns.get(name).and_then(|texts| texts.get(turn).or(texts.last()));
-        in_turn
-            .or(self.artifacts.get(name))
-            .cloned()
-            .unwrap_or_else(|| format!("mock {name}\n"))
+        in_turn.or(self.artifacts.get(name)).cloned().unwrap_or_else(|| {
+            if name == "design" {
+                MOCK_DESIGN.to_owned()
+            } else {
+                format!("mock {name}\n")
+            }
+        })
     }
 
     pub fn writing(mut self, artifact: impl Into<String>, text: impl Into<String>) -> Self {

@@ -6,10 +6,10 @@
 
 {{ artifacts.clarify }}
 {% endif %}
-{%- if artifacts.plan is defined %}
-## Approved plan
+{%- if artifacts.design is defined %}
+## Approved design
 
-Follow this plan. If you find it is wrong, do what is right and say what you changed and why.
+Follow this design. If you find it is wrong, do what is right and say what you changed and why.
 
-{{ artifacts.plan }}
+{{ artifacts.design }}
 {% endif %}

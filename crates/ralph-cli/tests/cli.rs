@@ -155,8 +155,8 @@ fn the_pipeline_is_shown_as_json_and_as_text() {
     let phases = shown["phases"].as_array().unwrap();
     let phase = |name: &str| phases.iter().find(|phase| phase["name"] == name).unwrap();
     assert_eq!(phase("clarify")["kind"], "ask");
-    assert_eq!(phase("plan")["produces"], "plan");
-    assert_eq!(phase("plan")["approve"], true);
+    assert_eq!(phase("design")["produces"], "design");
+    assert_eq!(phase("design")["approve"], true);
     assert_eq!(phase("red")["expect"], "fail");
     assert_eq!(phase("implement")["kind"], "agent");
     assert_eq!(phase("checks")["fix"], "fix");
@@ -171,7 +171,7 @@ fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
 }
 
 #[test]
-fn an_agent_can_answer_questions_request_changes_and_approve_the_plan() {
+fn an_agent_can_answer_questions_request_changes_and_approve_the_design() {
     let repo = ralph_core::testkit::git_repo();
     let questions = [("RALPH_MOCK_QUESTIONS", "- Which database?\n")];
     let run = start_with(repo.path(), &questions, &["--json", "run", "start", "add a thing"]);
