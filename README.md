@@ -19,7 +19,7 @@ Each run is a detached worker process that appends to `.ralph/state/runs/<id>/ev
 ## Use
 
 ```bash
-ralph run start "add a thing"   # prints the run id
+ralph run start "add a thing"   # start a run and print its id
 ralph run watch <id>            # stream events; exit 0 only if the run completed
 ralph run list
 ralph run show <id>
@@ -55,10 +55,10 @@ typecheck = "cargo check"
 [context]
 files = ["docs/conventions.md"] # extra files every agent is told to read
 
-runner = "codex"                # default: claude
+runner = "mine"                 # default: claude
 
-[runners.codex]                 # any program that reads the prompt on stdin
-command = ["codex", "exec", "-"]
+[runners.mine]                  # any program that reads the prompt on stdin
+command = ["my-agent", "--yes"]
 
 [[pipeline]]                    # replace the default pipeline
 name = "implement"
