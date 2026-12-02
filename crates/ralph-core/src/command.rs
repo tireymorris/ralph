@@ -9,6 +9,8 @@ pub enum Command {
     AnswerQuestions { run: RunId, answers: Vec<String> },
     Approve { run: RunId },
     Revise { run: RunId, feedback: String },
+    Steer { run: RunId, note: String },
+    FollowUp { run: RunId, feedback: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,8 @@ pub enum Capability {
     AnswerQuestions,
     Approve,
     Revise,
+    Steer,
+    FollowUp,
     ListRuns,
     ShowRun,
     ListSlices,
@@ -35,12 +39,14 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 19] = [
+    pub const ALL: [Capability; 21] = [
         Capability::StartRun,
         Capability::CancelRun,
         Capability::AnswerQuestions,
         Capability::Approve,
         Capability::Revise,
+        Capability::Steer,
+        Capability::FollowUp,
         Capability::ListRuns,
         Capability::ShowRun,
         Capability::ListSlices,
@@ -66,6 +72,8 @@ impl Command {
             Command::AnswerQuestions { .. } => Capability::AnswerQuestions,
             Command::Approve { .. } => Capability::Approve,
             Command::Revise { .. } => Capability::Revise,
+            Command::Steer { .. } => Capability::Steer,
+            Command::FollowUp { .. } => Capability::FollowUp,
         }
     }
 }
@@ -78,4 +86,6 @@ pub enum Outcome {
     Answered { run: RunId },
     Approved { run: RunId },
     RevisionRequested { run: RunId },
+    Steered { run: RunId },
+    FollowUpStarted { run: RunId },
 }

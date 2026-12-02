@@ -61,7 +61,9 @@ impl Entry {
             Event::DemoRecorded { .. } => (Tone::Bad, first_line()),
             Event::RunFailed { .. } | Event::RunCancelled | Event::CancelRequested => (Tone::Bad, described),
             Event::QuestionsAsked { .. } | Event::ApprovalRequested { .. } => (Tone::Wait, first_line()),
-            Event::RevisionRequested { .. } | Event::RecoveryStarted { .. } => (Tone::Wait, described),
+            Event::RevisionRequested { .. } | Event::RecoveryStarted { .. } | Event::Steered { .. } | Event::FollowUpRequested { .. } => {
+                (Tone::Wait, described)
+            }
             _ => (Tone::Quiet, described),
         };
         Some(Self { tone, text })

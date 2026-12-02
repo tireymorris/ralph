@@ -26,6 +26,8 @@ pub enum Message {
     FeedbackChanged(String),
     RevisePressed,
     ApprovePressed,
+    NoteChanged(String),
+    NotePressed,
     RunSelected(RunId),
     FragmentSelected(String),
     TabSelected(Tab),
@@ -56,6 +58,7 @@ pub struct App {
     pause: bool,
     answers: Vec<String>,
     feedback: String,
+    note: String,
     error: Option<String>,
     profile_lines: Vec<String>,
     pipeline_lines: Vec<String>,
@@ -81,6 +84,7 @@ impl App {
             pause: false,
             answers: Vec::new(),
             feedback: String::new(),
+            note: String::new(),
             error: None,
             profile_lines: Vec::new(),
             pipeline_lines: Vec::new(),
@@ -134,6 +138,23 @@ impl App {
                     let feedback = self.feedback.clone();
                     if self.dispatch(Command::Revise { run, feedback }).is_some() {
                         self.feedback.clear();
+                    }
+                }
+            }
+            Message::NoteChanged(note) => {
+                self.note = note;
+                self.error = None;
+            }
+            Message::NotePressed => {
+                if let Some(run) = self.selected.clone() {
+                    let text = self.note.clone();
+                    let command = if self.can_cancel() {
+                        Command::Steer { run, note: text }
+                    } else {
+                        Command::FollowUp { run, feedback: text }
+                    };
+                    if self.dispatch(command).is_some() {
+                        self.note.clear();
                     }
                 }
             }
@@ -209,6 +230,10 @@ impl App {
 
     pub fn answers(&self) -> &[String] {
         &self.answers
+    }
+
+    pub fn note(&self) -> &str {
+        &self.note
     }
 
     pub fn feedback(&self) -> &str {

@@ -65,6 +65,8 @@ pub struct MockRunner {
     artifacts: BTreeMap<String, String>,
     skip_artifacts: bool,
     prompts: Arc<Mutex<Vec<String>>>,
+    finish_when: Option<String>,
+    fail_when: Option<(String, String)>,
 }
 
 impl MockRunner {
@@ -143,6 +145,16 @@ impl MockRunner {
         self.prompts.lock().map(|prompts| prompts.clone()).unwrap_or_default()
     }
 
+    pub fn finishing_when(mut self, prompt_contains: impl Into<String>) -> Self {
+        self.finish_when = Some(prompt_contains.into());
+        self
+    }
+
+    pub fn failing_when(mut self, prompt_contains: impl Into<String>, without: impl Into<String>) -> Self {
+        self.fail_when = Some((prompt_contains.into(), without.into()));
+        self
+    }
+
     pub fn failing(mut self, error: impl Into<String>) -> Self {
         self.failure = Some(error.into());
         self
@@ -153,6 +165,13 @@ impl Runner for MockRunner {
     fn run(&self, prompt: &str, ctx: &mut RunContext<'_>) -> Result<(), RunnerError> {
         if let Ok(mut prompts) = self.prompts.lock() {
             prompts.push(prompt.to_owned());
+        }
+        if let Some((_, without)) = self
+            .fail_when
+            .as_ref()
+            .filter(|(with, without)| prompt.contains(with) && !prompt.contains(without))
+        {
+            return Err(RunnerError::Failed(format!("mock runner: not told to {without}")));
         }
         let matching = self
             .touch_when
@@ -193,7 +212,8 @@ impl Runner for MockRunner {
                 }
             }
         }
-        for line in &self.lines {
+        let told = self.finish_when.as_ref().is_some_and(|needle| prompt.contains(needle));
+        for line in self.lines.iter().filter(|_| !told) {
             if (ctx.cancelled)() {
                 return Err(RunnerError::Cancelled);
             }

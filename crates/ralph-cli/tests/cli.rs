@@ -432,3 +432,41 @@ fn a_runs_prototype_is_shown_with_its_branch_notes_and_screenshots() {
     assert!(text.contains("mock prototype") && text.contains("mock-screen.png"), "{text}");
     assert!(String::from_utf8_lossy(&none.stdout).contains("no prototype"));
 }
+
+#[test]
+fn an_agent_can_send_a_note_to_a_run_and_follow_up_once_it_has_finished() {
+    let repo = ralph_core::testkit::git_repo();
+    let run = start_with(repo.path(), &[], &["--json", "run", "start", "add a thing"]);
+    watch(repo.path(), &run);
+
+    let early = ralph(repo.path(), &[], &["run", "follow-up", &run, "tidy the names"]);
+    assert!(!early.status.success());
+    assert!(String::from_utf8_lossy(&early.stderr).contains("has not finished"), "{early:?}");
+    let steered = json(&ralph(repo.path(), &[], &["--json", "run", "steer", &run, "- keep it small"]));
+    assert_eq!(steered["outcome"], "steered");
+    assert_eq!(
+        json(&ralph(repo.path(), &[], &["--json", "run", "show", &run]))["notes"][0],
+        "- keep it small"
+    );
+
+    ralph(repo.path(), &[], &["run", "cancel", &run]);
+    let cancelled = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        watch(repo.path(), &run).1["type"] == "run_cancelled"
+    });
+    assert!(cancelled);
+    let late = ralph(repo.path(), &[], &["run", "steer", &run, "too late"]);
+    assert!(String::from_utf8_lossy(&late.stderr).contains("has already finished"), "{late:?}");
+
+    let run = start(repo.path(), &[], "add another thing");
+    watch(repo.path(), &run);
+    let followed = ralph(repo.path(), &[], &["run", "follow-up", &run, "tidy the names"]);
+    assert_eq!(
+        String::from_utf8_lossy(&followed.stdout).trim(),
+        format!("run {run} continues with your feedback")
+    );
+    let (code, last) = watch(repo.path(), &run);
+    assert_eq!((code, last["type"].as_str()), (Some(0), Some("run_completed")));
+    let shown = json(&ralph(repo.path(), &[], &["--json", "run", "show", &run]));
+    assert_eq!(shown["slices"][1]["outcome"], "tidy the names");
+}

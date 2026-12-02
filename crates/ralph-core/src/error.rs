@@ -10,8 +10,10 @@ pub enum Error {
     EmptyPrompt,
     #[error("run {run} not found")]
     RunNotFound { run: RunId },
-    #[error("run {run} has already finished")]
+    #[error("run {run} has already finished; follow up on it instead")]
     RunFinished { run: RunId },
+    #[error("run {run} has not finished; send it a note instead")]
+    RunNotFinished { run: RunId },
     #[error("run {run} is not waiting for {what}")]
     NotWaiting { run: RunId, what: &'static str },
     #[error("the run asked {expected} questions but got {given} answers; give one answer per question, in order")]

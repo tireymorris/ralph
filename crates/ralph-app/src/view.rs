@@ -197,6 +197,9 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         Some(Waiting::Approval { artifact, .. }) => main = main.push(review_form(app, artifact)),
         None => {}
     }
+    if !matches!(app.waiting(), Some(Waiting::Approval { .. })) {
+        main = main.push(note_form(app));
+    }
     main = main.push(activity(app.log(), asking));
 
     let mut body = row![main].spacing(16).height(Fill);
@@ -204,6 +207,24 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         body = body.push(details);
     }
     column![header, steps, body].spacing(14).height(Fill).into()
+}
+
+fn note_form(app: &App) -> Element<'_, Message> {
+    let (hint, action) = if app.can_cancel() {
+        ("Tell Ralph something to keep in mind from here on", "Send note")
+    } else {
+        ("Ask for a change to this run, or say how to continue it", "Follow up")
+    };
+    let note = text_input(hint, app.note())
+        .on_input(Message::NoteChanged)
+        .on_submit(Message::NotePressed)
+        .padding(9)
+        .style(field);
+    let send = button(text(action).size(14))
+        .padding([9, 14])
+        .style(|_, status| outline(INK, status))
+        .on_press(Message::NotePressed);
+    row![note, send].spacing(8).into()
 }
 
 fn chip<'a>(name: String, step: Step) -> Element<'a, Message> {

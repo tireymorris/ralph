@@ -128,6 +128,16 @@ pub enum Event {
         phase: String,
         feedback: String,
     },
+    Steered {
+        note: String,
+    },
+    FollowUpRequested {
+        feedback: String,
+        resume: bool,
+    },
+    SliceAdded {
+        slice: Slice,
+    },
     CancelRequested,
     RunCompleted,
     RunFailed {
@@ -160,6 +170,8 @@ pub enum Control {
     Answer { answers: Vec<String> },
     Approve,
     Revise { feedback: String },
+    Steer,
+    FollowUp,
 }
 
 impl Event {
@@ -258,6 +270,9 @@ impl Event {
             }
             Event::Approved { artifact, .. } => format!("{artifact} approved"),
             Event::RevisionRequested { feedback, .. } => format!("changes requested: {feedback}"),
+            Event::Steered { note } => format!("note: {note}"),
+            Event::FollowUpRequested { feedback, .. } => format!("follow-up: {feedback}"),
+            Event::SliceAdded { slice } => format!("added a slice: {}", slice.name),
             Event::CancelRequested => "cancel requested".into(),
             Event::RunCompleted => "completed".into(),
             Event::RunFailed { error } => format!("failed: {error}"),

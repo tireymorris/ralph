@@ -464,6 +464,43 @@ fn a_prototypes_screenshots_are_shown_while_it_waits_for_approval() {
     assert!(app.prototype_screenshots()[0].ends_with("page.png"));
 }
 
+#[test]
+fn a_note_typed_on_the_run_page_reaches_a_running_run() {
+    let dir = ralph_core::testkit::git_repo();
+    let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 2000))
+        .delay(Duration::from_millis(5))
+        .finishing_when("use the blue one");
+    let mut app = app(&dir, runner);
+    start(&mut app);
+    assert!(shows(&app, "Send note") && !shows(&app, "Follow up"));
+
+    app.update(Message::NotePressed);
+    assert_eq!(app.error(), Some("say what should change"));
+    app.update(Message::NoteChanged("use the blue one".into()));
+    app.update(Message::NotePressed);
+
+    assert_eq!(app.note(), "");
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    assert!(shows(&app, "note: use the blue one"));
+}
+
+#[test]
+fn feedback_typed_on_a_finished_run_adds_a_slice_to_it() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]).committing());
+    start(&mut app);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    assert!(shows(&app, "Follow up") && !shows(&app, "Send note"));
+
+    app.update(Message::NoteChanged("Tidy the names".into()));
+    app.update(Message::NotePressed);
+
+    tick_until(&mut app, |app| {
+        app.selected_status() == Some("completed") && section(app, "Slices").rows.len() == 2
+    });
+    assert!(shows(&app, "2. Tidy the names") && shows(&app, "follow-up: Tidy the names"));
+}
+
 fn on_screen(capability: Capability) -> &'static str {
     match capability {
         Capability::StartRun => "Start run",
@@ -471,6 +508,8 @@ fn on_screen(capability: Capability) -> &'static str {
         Capability::AnswerQuestions => "Send answers",
         Capability::Approve => "Approve",
         Capability::Revise => "Request changes",
+        Capability::Steer => "Send note",
+        Capability::FollowUp => "Follow up",
         Capability::ListRuns => "RUNS",
         Capability::ShowRun => "Completed",
         Capability::ListSlices => "SLICES",

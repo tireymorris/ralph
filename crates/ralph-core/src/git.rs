@@ -59,6 +59,18 @@ pub fn switch_to_new_branch(dir: &Path, branch: &str) -> Result<()> {
     git(dir, &["switch", "--quiet", "--create", branch]).map(drop)
 }
 
+pub fn switch(dir: &Path, branch: &str) -> Result<()> {
+    git(dir, &["switch", "--quiet", branch]).map(drop)
+}
+
+pub fn has_branch(dir: &Path, branch: &str) -> bool {
+    git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+}
+
+pub fn tip(dir: &Path, branch: &str) -> Result<String> {
+    git(dir, &["rev-parse", branch])
+}
+
 pub fn switch_back(dir: &Path, branch: &str) -> Result<()> {
     git(dir, &["checkout", "--force", "--quiet", branch])?;
     git(dir, &["clean", "--force", "-d", "--quiet"]).map(drop)

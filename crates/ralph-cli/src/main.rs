@@ -117,6 +117,18 @@ enum RunAction {
         #[arg(allow_hyphen_values = true)]
         feedback: String,
     },
+    /// Send a note to a run that is underway; the agent starts its step again with it
+    Steer {
+        run: RunId,
+        #[arg(allow_hyphen_values = true)]
+        note: String,
+    },
+    /// Ask for a change to a run that has finished, or continue one that stopped
+    FollowUp {
+        run: RunId,
+        #[arg(allow_hyphen_values = true)]
+        feedback: String,
+    },
     /// List runs, newest first
     List,
     /// Show one run's state
@@ -143,6 +155,8 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::AnswerQuestions => ["run", "answer"],
         Capability::Approve => ["run", "approve"],
         Capability::Revise => ["run", "revise"],
+        Capability::Steer => ["run", "steer"],
+        Capability::FollowUp => ["run", "follow-up"],
         Capability::ListRuns => ["run", "list"],
         Capability::ShowRun => ["run", "show"],
         Capability::ListSlices => ["run", "slices"],
@@ -255,6 +269,20 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
             };
             report(cli, &engine.dispatch(command)?)?;
         }
+        RunAction::Steer { run, note } => {
+            let command = Command::Steer {
+                run: run.clone(),
+                note: note.clone(),
+            };
+            report(cli, &engine.dispatch(command)?)?;
+        }
+        RunAction::FollowUp { run, feedback } => {
+            let command = Command::FollowUp {
+                run: run.clone(),
+                feedback: feedback.clone(),
+            };
+            report(cli, &engine.dispatch(command)?)?;
+        }
         RunAction::List => {
             let runs = engine.runs()?;
             if cli.json {
@@ -346,6 +374,8 @@ fn report(cli: &Cli, outcome: &Outcome) -> Result<()> {
         Outcome::Answered { run } => println!("answers sent to run {run}"),
         Outcome::Approved { run } => println!("approved; run {run} continues"),
         Outcome::RevisionRequested { run } => println!("changes requested for run {run}"),
+        Outcome::Steered { run } => println!("note sent to run {run}"),
+        Outcome::FollowUpStarted { run } => println!("run {run} continues with your feedback"),
     }
     Ok(())
 }

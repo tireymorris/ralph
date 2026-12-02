@@ -23,7 +23,7 @@ use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
-use crate::state::{Demo, RunState};
+use crate::state::{Demo, SliceStatus};
 use crate::store::{self, RunStore};
 use crate::video;
 use crate::workspace::{Setup, Workspace};
@@ -42,6 +42,8 @@ const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
 const ACCEPTED_FILE: &str = "accepted.json";
 const SLUG_CHARS: usize = 40;
+const SLICE_NAME_CHARS: usize = 60;
+const KEPT_OUT: [&str; 2] = ["-body", "-questions"];
 
 enum Stop {
     Cancelled,
@@ -154,6 +156,7 @@ struct Session {
     environment: Option<EnvConfig>,
     normaliser: Normaliser,
     changed: bool,
+    published: bool,
 }
 
 struct Checks<'a> {
@@ -187,6 +190,7 @@ struct Built {
     slice: Slice,
     branch: String,
     base: String,
+    published: bool,
 }
 
 struct Target<'a> {
@@ -199,7 +203,7 @@ struct Target<'a> {
 
 impl Worker<'_> {
     fn execute(&self) -> std::result::Result<(), Stop> {
-        let RunState { prompt, auto, pause, .. } = self.store.state(self.id)?;
+        let state = self.store.state(self.id)?;
         self.emit(Event::RunStarted)?;
         let Setup {
             profile,
@@ -209,50 +213,114 @@ impl Worker<'_> {
             normalise,
         } = self.workspace.setup()?;
 
-        let workdir = store::worktree_dir(&self.workspace.repo, self.id);
-        let branch = format!("ralph/{}", self.id);
-        let base = git::head(&self.workspace.repo)?;
-        git::add_worktree(&self.workspace.repo, &workdir, &branch)?;
-        self.emit(Event::WorktreeCreated {
-            path: workdir.clone(),
-            branch: branch.clone(),
-            base: base.clone(),
-        })?;
+        let (workdir, branch, base) = match &state.worktree {
+            Some(path) if path.is_dir() => {
+                let branch = git::current_branch(path).or_else(|| state.branch.clone()).unwrap_or_default();
+                (path.clone(), branch, state.base.clone())
+            }
+            Some(path) => {
+                return Err(Stop::Failed(format!(
+                    "the worktree at {} is gone, so this run cannot continue",
+                    path.display()
+                )));
+            }
+            None => {
+                let workdir = store::worktree_dir(&self.workspace.repo, self.id);
+                let branch = format!("ralph/{}", self.id);
+                let base = git::head(&self.workspace.repo)?;
+                git::add_worktree(&self.workspace.repo, &workdir, &branch)?;
+                self.emit(Event::WorktreeCreated {
+                    path: workdir.clone(),
+                    branch: branch.clone(),
+                    base: base.clone(),
+                })?;
+                (workdir, branch, base)
+            }
+        };
+
+        let mut slices: Vec<Slice> = state.slices.iter().map(|known| known.slice.clone()).collect();
+        let mut stack = Vec::new();
+        let mut tip = base.clone();
+        for (position, known) in state.slices.iter().enumerate() {
+            let (SliceStatus::Built, Some(branch)) = (known.status, &known.branch) else {
+                break;
+            };
+            stack.push(Built {
+                index: position as u32 + 1,
+                slice: known.slice.clone(),
+                branch: branch.clone(),
+                base: tip,
+                published: known.pull_request.is_some(),
+            });
+            tip = git::tip(&workdir, branch)?;
+        }
+        let group = pipeline.phases.iter().position(|phase| phase.per_slice);
+        if let (Some(feedback), Some(_)) = (&state.extension, group) {
+            let slice = Slice {
+                name: headline(feedback),
+                outcome: feedback.clone(),
+                tests: Vec::new(),
+            };
+            self.emit(Event::SliceAdded { slice: slice.clone() })?;
+            slices.push(slice);
+        }
+        let mut artifacts = if state.worktree.is_some() {
+            self.saved_artifacts()
+        } else {
+            Artifacts::new()
+        };
+        if !slices.is_empty() {
+            artifacts.insert(SLICES.to_owned(), slice::describe(&slices));
+        }
 
         let mut session = Session {
-            prompt,
-            auto,
-            pause,
+            prompt: state.prompt,
+            auto: state.auto,
+            pause: state.pause,
             profile,
             fragments,
             workdir,
             base,
             branch,
-            artifacts: Artifacts::new(),
-            slices: Vec::new(),
-            stack: Vec::new(),
+            artifacts,
+            slices,
+            stack,
             start_branch: git::current_branch(&self.workspace.repo),
             prototype_dir: self.store.artifact_path(self.id, PROTOTYPE),
             environment,
             normaliser: Normaliser::new(&normalise).map_err(Stop::Failed)?,
             changed: false,
+            published: !state.pull_requests.is_empty(),
         };
-        let mut rest = pipeline.phases.as_slice();
-        while let Some(phase) = rest.first() {
-            let group = if phase.per_slice {
-                rest.iter().take_while(|phase| phase.per_slice).count()
-            } else {
-                1
-            };
-            let (now, later) = rest.split_at(group);
+        let mut at = 0;
+        while let Some(phase) = pipeline.phases.get(at) {
             if phase.per_slice {
-                self.build_slices(&mut session, now)?;
-            } else {
+                let group = pipeline.phases[at..].iter().take_while(|phase| phase.per_slice).count();
+                self.build_slices(&mut session, &pipeline.phases[at..at + group])?;
+                at += group;
+                continue;
+            }
+            let planned = state.extended && group.is_some_and(|group| at < group);
+            if !planned && !state.done.contains(&phase.name) {
                 self.run_phase(&mut session, phase, None)?;
             }
-            rest = later;
+            at += 1;
         }
         Ok(())
+    }
+
+    fn saved_artifacts(&self) -> Artifacts {
+        let Ok(entries) = std::fs::read_dir(self.store.artifact_path(self.id, "")) else {
+            return Artifacts::new();
+        };
+        entries
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let name = path.file_stem()?.to_str()?.to_owned();
+                let kept = path.extension().is_some_and(|extension| extension == "md") && !KEPT_OUT.iter().any(|end| name.ends_with(end));
+                kept.then(|| std::fs::read_to_string(&path).ok().map(|text| (name, text)))?
+            })
+            .collect()
     }
 
     fn build_slices(&self, session: &mut Session, phases: &[Phase]) -> std::result::Result<(), Stop> {
@@ -260,14 +328,30 @@ impl Worker<'_> {
         let total = slices.len();
         for (position, slice) in slices.iter().enumerate() {
             let index = position as u32 + 1;
+            if session.stack.iter().any(|built| built.index == index) {
+                continue;
+            }
             let branch = format!("ralph/{}-{index}-{}", self.id, slug(&slice.name));
-            git::switch_to_new_branch(&session.workdir, &branch)?;
+            let before = session.stack.last().map(|built| built.branch.clone());
+            let base = if git::has_branch(&session.workdir, &branch) {
+                git::switch(&session.workdir, &branch)?;
+                match &before {
+                    Some(before) => git::tip(&session.workdir, before)?,
+                    None => session.base.clone(),
+                }
+            } else {
+                if let Some(before) = &before {
+                    git::switch(&session.workdir, before)?;
+                }
+                git::switch_to_new_branch(&session.workdir, &branch)?;
+                git::head(&session.workdir)?
+            };
             session.branch.clone_from(&branch);
             let mut turn = SliceTurn {
                 index,
                 total,
                 slice,
-                base: git::head(&session.workdir)?,
+                base,
                 feedback: None,
             };
             self.emit(Event::SliceStarted {
@@ -311,6 +395,7 @@ impl Worker<'_> {
                 slice: slice.clone(),
                 branch: session.branch.clone(),
                 base: turn.base,
+                published: false,
             });
             self.emit(Event::SliceCompleted { index })?;
         }
@@ -357,9 +442,14 @@ impl Worker<'_> {
                 session.slices = self.slices_phase(&brief, fragment, *approve && !auto, artifacts)?;
             }
             PhaseKind::Prototype { prompt: fragment, approve } => self.prototype_phase(&brief, fragment, *approve && !auto, artifacts)?,
-            PhaseKind::Publish(publish) => {
-                self.publish_phase(&brief, publish, &session.stack, session.start_branch.as_deref(), artifacts)?
-            }
+            PhaseKind::Publish(publish) => self.publish_phase(
+                &brief,
+                publish,
+                &session.stack,
+                session.start_branch.as_deref(),
+                session.published,
+                artifacts,
+            )?,
             PhaseKind::Ask { .. } if auto => self.note("skipped: this run does not stop for questions")?,
             PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, artifacts)?,
             PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
@@ -507,20 +597,31 @@ impl Worker<'_> {
     }
 
     fn run_agent(&self, prompt: &str, workdir: &Path, artifact: Option<&Path>) -> std::result::Result<(), Stop> {
-        let mut emit = |text: String| {
-            let _ = self.store.append(self.id, Event::Output { text });
-        };
-        let mut cancelled = || self.cancelled();
-        let mut context = RunContext {
-            workdir,
-            artifact,
-            emit: &mut emit,
-            cancelled: &mut cancelled,
-        };
-        self.runner.run(prompt, &mut context).map_err(|error| match error {
-            RunnerError::Cancelled => Stop::Cancelled,
-            RunnerError::Failed(error) => Stop::Failed(error),
-        })
+        loop {
+            let heard = self.steers();
+            let prompt = with_notes(prompt, &self.store.state(self.id)?.notes);
+            let mut emit = |text: String| {
+                let _ = self.store.append(self.id, Event::Output { text });
+            };
+            let mut interrupted = || self.cancelled() || self.steers() > heard;
+            let mut context = RunContext {
+                workdir,
+                artifact,
+                emit: &mut emit,
+                cancelled: &mut interrupted,
+            };
+            match self.runner.run(&prompt, &mut context) {
+                Ok(()) => return Ok(()),
+                Err(RunnerError::Failed(error)) => return Err(Stop::Failed(error)),
+                Err(RunnerError::Cancelled) if self.cancel_seen.get() => return Err(Stop::Cancelled),
+                Err(RunnerError::Cancelled) => self.note("starting this step again with your note")?,
+            }
+        }
+    }
+
+    fn steers(&self) -> usize {
+        let controls = self.store.controls(self.id).unwrap_or_default();
+        controls.iter().filter(|control| **control == Control::Steer).count()
     }
 
     fn slices_phase(
@@ -698,6 +799,7 @@ impl Worker<'_> {
         publish: &Publish,
         stack: &[Built],
         start_branch: Option<&str>,
+        published: bool,
         artifacts: &mut Artifacts,
     ) -> std::result::Result<(), Stop> {
         let (phase, remote) = (brief.phase, &publish.remote);
@@ -716,6 +818,14 @@ impl Worker<'_> {
             )));
         };
 
+        if stack.is_empty() && published {
+            git::push(brief.workdir, remote, brief.branch)?;
+            return self.note(&format!("pushed {} to {remote}; its pull request is already open", brief.branch));
+        }
+        if !stack.is_empty() && stack.iter().all(|built| built.published) {
+            return self.note("skipped: every slice already has a pull request");
+        }
+
         let demos = self.store.state(self.id)?.demos;
         let total = stack.len();
         let whole = [Target {
@@ -728,6 +838,7 @@ impl Worker<'_> {
         let stacked: Vec<Target<'_>> = stack
             .iter()
             .enumerate()
+            .filter(|(_, built)| !built.published)
             .map(|(position, built)| Target {
                 turn: Some(SliceTurn {
                     index: built.index,
@@ -1279,10 +1390,13 @@ impl Worker<'_> {
 
     fn cancelled(&self) -> bool {
         if !self.cancel_seen.get()
-            && self
-                .store
-                .controls(self.id)
-                .is_ok_and(|controls| controls.contains(&Control::Cancel))
+            && self.store.controls(self.id).is_ok_and(|controls| {
+                controls
+                    .iter()
+                    .rev()
+                    .take_while(|control| **control != Control::FollowUp)
+                    .any(|control| *control == Control::Cancel)
+            })
         {
             self.cancel_seen.set(true);
             let _ = self.emit(Event::CancelRequested);
@@ -1374,4 +1488,28 @@ pub fn run_if_requested(args: impl IntoIterator<Item = OsString>) -> Option<i32>
         Err(error) => RunStore::for_repo(&workspace.repo).append(&id, Event::RunFailed { error }),
     };
     Some(if result.is_ok() { 0 } else { 1 })
+}
+
+fn with_notes(prompt: &str, notes: &[String]) -> String {
+    if notes.is_empty() {
+        return prompt.to_owned();
+    }
+    let listed: Vec<String> = notes
+        .iter()
+        .enumerate()
+        .map(|(index, note)| format!("{}. {note}", index + 1))
+        .collect();
+    format!(
+        "{prompt}\n\n## Notes from the user\n\nThe user sent these while the run was underway. Follow them; a later note overrides an earlier one.\n\n{}\n",
+        listed.join("\n")
+    )
+}
+
+fn headline(feedback: &str) -> String {
+    let line = feedback.lines().next().unwrap_or_default().trim().trim_end_matches('.');
+    if line.chars().count() <= SLICE_NAME_CHARS {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(SLICE_NAME_CHARS).collect();
+    cut.rsplit_once(' ').map_or(cut.clone(), |(kept, _)| kept.to_owned())
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -134,6 +135,15 @@ pub struct RunState {
     pub flows: Vec<FlowState>,
     pub differences: Vec<Sorted>,
     pub demos: Vec<Demo>,
+    pub notes: Vec<String>,
+    #[serde(skip)]
+    pub base: String,
+    #[serde(skip)]
+    pub done: BTreeSet<String>,
+    #[serde(skip)]
+    pub extended: bool,
+    #[serde(skip)]
+    pub extension: Option<String>,
     pub event_count: u64,
 }
 
@@ -161,6 +171,11 @@ impl RunState {
                         flows: Vec::new(),
                         differences: Vec::new(),
                         demos: Vec::new(),
+                        notes: Vec::new(),
+                        base: String::new(),
+                        done: BTreeSet::new(),
+                        extended: false,
+                        extension: None,
                         event_count: 1,
                     });
                 }
@@ -177,7 +192,6 @@ impl RunState {
         match &record.event {
             Event::RunCreated { .. }
             | Event::Output { .. }
-            | Event::PhaseCompleted { .. }
             | Event::CheckStarted { .. }
             | Event::CheckFinished { .. }
             | Event::ReviewFinished { .. }
@@ -253,10 +267,34 @@ impl RunState {
                 }
             }
             Event::PhaseStarted { phase, .. } => self.phase = Some(phase.clone()),
+            Event::PhaseCompleted { phase } => {
+                self.done.insert(phase.clone());
+            }
+            Event::Steered { note } => self.notes.push(note.clone()),
+            Event::FollowUpRequested { feedback, resume } => {
+                self.leave(Status::Pending);
+                self.error = None;
+                self.notes.push(feedback.clone());
+                if !resume {
+                    self.done.clear();
+                    self.extended = true;
+                    self.extension = Some(feedback.clone());
+                }
+            }
+            Event::SliceAdded { slice } => {
+                self.extension = None;
+                self.slices.push(SliceState {
+                    slice: slice.clone(),
+                    status: SliceStatus::Pending,
+                    branch: None,
+                    pull_request: None,
+                });
+            }
             Event::RunStarted => self.status = Status::Running,
-            Event::WorktreeCreated { path, branch, .. } => {
+            Event::WorktreeCreated { path, branch, base } => {
                 self.worktree = Some(path.clone());
                 self.branch = Some(branch.clone());
+                self.base.clone_from(base);
             }
             Event::QuestionsAsked { phase, questions } => self.wait(Waiting::Answers {
                 phase: phase.clone(),

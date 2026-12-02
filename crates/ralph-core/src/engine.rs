@@ -126,6 +126,8 @@ impl Engine {
                 self.reply_to_approval(&run, Control::Revise { feedback })?;
                 Ok(Outcome::RevisionRequested { run })
             }
+            Command::Steer { run, note } => self.steer(run, note.trim()),
+            Command::FollowUp { run, feedback } => self.follow_up(run, feedback.trim()),
         }
     }
 
@@ -211,16 +213,49 @@ impl Engine {
         git::ensure_ready(&self.workspace.repo)?;
         self.workspace.setup()?;
         let run = self.store.create_run(prompt, auto, pause)?;
-        if let Err(reason) = self.spawner.spawn(&self.workspace, &run) {
-            self.store.append(
-                &run,
-                Event::RunFailed {
-                    error: format!("could not start worker: {reason}"),
-                },
-            )?;
-            return Err(Error::Spawn { run, reason });
-        }
+        self.spawn(run.clone())?;
         Ok(Outcome::RunStarted { run })
+    }
+
+    fn steer(&self, run: RunId, note: &str) -> Result<Outcome> {
+        if note.is_empty() {
+            return Err(Error::EmptyFeedback);
+        }
+        if self.store.state(&run)?.status.is_terminal() {
+            return Err(Error::RunFinished { run });
+        }
+        self.store.append(&run, Event::Steered { note: note.to_owned() })?;
+        self.store.send_control(&run, Control::Steer)?;
+        Ok(Outcome::Steered { run })
+    }
+
+    fn follow_up(&self, run: RunId, feedback: &str) -> Result<Outcome> {
+        if feedback.is_empty() {
+            return Err(Error::EmptyFeedback);
+        }
+        let status = self.store.state(&run)?.status;
+        if !status.is_terminal() {
+            return Err(Error::RunNotFinished { run });
+        }
+        self.store.append(
+            &run,
+            Event::FollowUpRequested {
+                feedback: feedback.to_owned(),
+                resume: status != Status::Completed,
+            },
+        )?;
+        self.store.send_control(&run, Control::FollowUp)?;
+        self.spawn(run.clone())?;
+        Ok(Outcome::FollowUpStarted { run })
+    }
+
+    fn spawn(&self, run: RunId) -> Result<()> {
+        let Err(reason) = self.spawner.spawn(&self.workspace, &run) else {
+            return Ok(());
+        };
+        let error = format!("could not start worker: {reason}");
+        self.store.append(&run, Event::RunFailed { error })?;
+        Err(Error::Spawn { run, reason })
     }
 
     fn cancel_run(&self, run: RunId) -> Result<Outcome> {

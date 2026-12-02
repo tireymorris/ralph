@@ -21,6 +21,8 @@ ralph run watch <id>              # stream events; exit 0 completed, 1 failed, 2
 ralph run answer <id> "a" "b"     # answer its questions, in order
 ralph run approve <id>            # approve what it waits on
 ralph run revise <id> "..."       # or send it back with feedback
+ralph run steer <id> "..."        # note for a run underway; the agent restarts its step with it
+ralph run follow-up <id> "..."    # change a finished run (one more slice) or continue a stopped one
 ralph run list | show <id> | cancel <id>
 ralph run slices | prototype | flows | differences | demo <id>
 ralph profile show                # detected commands and convention files
