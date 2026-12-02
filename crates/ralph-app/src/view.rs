@@ -1,9 +1,10 @@
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::{
     Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_input,
 };
-use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, Font, Theme, font, theme};
+use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, Font, Padding, Theme, theme};
 use ralph_core::compare::{Sorted, Verdict};
 use ralph_core::state::{Demo, FlowState, RunState, SliceState, SliceStatus, Waiting};
 
@@ -24,10 +25,7 @@ const GOOD: Color = Color::from_rgb8(0x3F, 0xCF, 0x8E);
 const WARN: Color = Color::from_rgb8(0xF2, 0xA6, 0x3B);
 const BAD: Color = Color::from_rgb8(0xF0, 0x61, 0x6D);
 
-const BOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..Font::DEFAULT
-};
+const TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 const SCREENSHOT_HEIGHT: f32 = 180.0;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
@@ -51,7 +49,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Tab::Runs => runs_page(app),
         Tab::Repository => repository_page(app),
     };
-    row![sidebar(app), container(page).padding(24).width(Fill).height(Fill)].into()
+    let inset = Padding::new(24.0).top(24.0_f32.max(12.0 + TITLEBAR));
+    row![sidebar(app), container(page).padding(inset).width(Fill).height(Fill)].into()
 }
 
 fn sidebar(app: &App) -> Element<'_, Message> {
@@ -76,14 +75,14 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             .into()
     };
     let content = column![
-        column![text("Ralph").size(22).font(BOLD), text(name).size(12).color(MUTED)].spacing(2),
+        column![text("Ralph").size(22), text(name).size(12).color(MUTED)].spacing(2),
         row![tab("Runs", Tab::Runs), tab("Repository", Tab::Repository)].spacing(4),
         heading("Runs"),
         runs,
     ]
     .spacing(14);
     container(content)
-        .padding(16)
+        .padding(Padding::new(16.0).top(16.0 + TITLEBAR))
         .width(SIDEBAR_WIDTH)
         .height(Fill)
         .style(|_| container::Style {
@@ -98,7 +97,13 @@ fn run_card<'a>(run: RunRow) -> Element<'a, Message> {
     let selected = run.selected;
     let content = column![
         text(clipped(&run.prompt, 64)).size(13),
-        row![dot(color), text(label).size(11).color(color)].spacing(6).align_y(Center),
+        row![
+            dot(color),
+            text(label).size(11).color(color).width(Fill),
+            text(age(run.updated_at_ms)).size(11).color(FAINT)
+        ]
+        .spacing(6)
+        .align_y(Center),
     ]
     .spacing(6);
     button(content)
@@ -123,7 +128,7 @@ fn composer(app: &App) -> Element<'_, Message> {
         .on_submit(Message::StartPressed)
         .padding(10)
         .style(field);
-    let start = button(text("Start run").size(14).font(BOLD))
+    let start = button(text("Start run").size(14))
         .padding([10, 18])
         .style(|_, status| solid(ACCENT, status))
         .on_press(Message::StartPressed);
@@ -148,7 +153,7 @@ fn composer(app: &App) -> Element<'_, Message> {
 
 fn empty_state<'a>() -> Element<'a, Message> {
     let message = column![
-        text("No run selected").size(18).font(BOLD),
+        text("No run selected").size(18),
         text("Describe a change above. Ralph asks what it needs to know, designs it, builds it test first in small slices, checks it against your flows and opens the pull requests.")
             .size(14)
             .color(MUTED)
@@ -166,13 +171,9 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
     if let Some(branch) = &state.branch {
         facts = facts.push(text(branch.as_str()).size(12).font(Font::MONOSPACE).color(MUTED));
     }
-    let mut header = row![
-        column![text(clipped(&state.prompt, 120)).size(18).font(BOLD), facts]
-            .spacing(6)
-            .width(Fill)
-    ]
-    .spacing(12)
-    .align_y(Center);
+    let mut header = row![column![text(clipped(&state.prompt, 120)).size(18), facts].spacing(6).width(Fill)]
+        .spacing(12)
+        .align_y(Center);
     if app.can_cancel() {
         let cancel = button(text("Cancel run").size(13))
             .padding([8, 14])
@@ -238,7 +239,7 @@ fn question_form<'a>(questions: &'a [String], answers: &'a [String]) -> Element<
                     .style(field),
             )
         });
-    let send = button(text("Send answers").size(14).font(BOLD))
+    let send = button(text("Send answers").size(14))
         .padding([9, 16])
         .style(|_, status| solid(ACCENT, status))
         .on_press(Message::AnswersSubmitted);
@@ -289,7 +290,7 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         .padding([9, 14])
         .style(|_, status| outline(INK, status))
         .on_press(Message::RevisePressed);
-    let approve = button(text("Approve").size(14).font(BOLD))
+    let approve = button(text("Approve").size(14))
         .padding([9, 18])
         .style(|_, status| solid(GOOD, status))
         .on_press(Message::ApprovePressed);
@@ -345,7 +346,7 @@ impl<'a> markdown::Viewer<'a, Message> for Document {
 }
 
 fn attention<'a>(title: impl text::IntoFragment<'a>) -> Row<'a, Message> {
-    row![dot(WARN), text(title).size(15).font(BOLD)].spacing(8).align_y(Center)
+    row![dot(WARN), text(title).size(15)].spacing(8).align_y(Center)
 }
 
 fn activity(log: &[Entry], compact: bool) -> Element<'_, Message> {
@@ -362,8 +363,8 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
             .into()
     };
     match entry.tone {
-        Tone::Phase => container(text(entry.text.to_uppercase()).size(11).font(BOLD).color(ACCENT))
-            .padding(iced::Padding::ZERO.top(8))
+        Tone::Phase => container(text(entry.text.to_uppercase()).size(11).color(ACCENT))
+            .padding(Padding::ZERO.top(8))
             .into(),
         Tone::Plain => text(entry.text.as_str()).size(12).font(Font::MONOSPACE).color(INK).into(),
         Tone::Quiet => text(entry.text.as_str()).size(12).color(FAINT).into(),
@@ -381,7 +382,6 @@ fn details<'a>(app: &'a App, state: &'a RunState) -> Option<Element<'a, Message>
             state.pull_requests.len(),
             state.pull_requests.iter().map(|url| link(url.as_str(), url)).collect(),
         ),
-        ("Screenshots", shots.len(), shots.iter().map(|path| screenshot(path)).collect()),
         ("Slices", state.slices.len(), state.slices.iter().map(slice_row).collect()),
         (
             "Differences",
@@ -390,6 +390,7 @@ fn details<'a>(app: &'a App, state: &'a RunState) -> Option<Element<'a, Message>
         ),
         ("Flows", state.flows.len(), state.flows.iter().map(flow_row).collect()),
         ("Demo", state.demos.len(), state.demos.iter().map(demo_row).collect()),
+        ("Screenshots", shots.len(), shots.iter().map(|path| screenshot(path)).collect()),
     ];
     if sections.iter().all(|(_, count, _)| *count == 0) {
         return None;
@@ -420,7 +421,7 @@ fn slice_row(state: &SliceState) -> Element<'_, Message> {
     };
     let mut lines = column![
         row![
-            text(state.slice.name.as_str()).size(13).font(BOLD).width(Fill),
+            text(state.slice.name.as_str()).size(13).width(Fill),
             text(state.status.label()).size(11).color(MUTED)
         ]
         .spacing(8),
@@ -449,7 +450,7 @@ fn flow_row(flow: &FlowState) -> Element<'_, Message> {
     };
     let lines = column![
         row![
-            text(flow.flow.as_str()).size(13).font(BOLD).width(Fill),
+            text(flow.flow.as_str()).size(13).width(Fill),
             text(format!("on the {}", flow.target)).size(11).color(MUTED)
         ]
         .spacing(8),
@@ -469,7 +470,7 @@ fn difference_row(sorted: &Sorted) -> Element<'_, Message> {
     let accepted = sorted.accepted.then(|| pill("accepted", ACCENT));
     let tags = Row::with_children(verdict.into_iter().chain(accepted).map(Into::into)).spacing(6);
     let name = format!("{}/{}", sorted.difference.flow, sorted.difference.snapshot);
-    let mut lines = column![text(name).size(13).font(BOLD), tags].spacing(5);
+    let mut lines = column![text(name).size(13), tags].spacing(5);
     if !sorted.reason.is_empty() {
         lines = lines.push(text(sorted.reason.as_str()).size(12).color(MUTED));
     }
@@ -483,7 +484,7 @@ fn demo_row(demo: &Demo) -> Element<'_, Message> {
             .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
         files.push(link(name.into_owned(), &path.to_string_lossy()))
     });
-    let mut lines = column![text(demo.flow.as_str()).size(13).font(BOLD), files].spacing(4);
+    let mut lines = column![text(demo.flow.as_str()).size(13), files].spacing(4);
     if let Some(url) = &demo.url {
         lines = lines.push(link(url, url));
     }
@@ -496,7 +497,7 @@ fn repository_page(app: &App) -> Element<'_, Message> {
             let (name, detail) = line.split_once(": ").unwrap_or((line.as_str(), ""));
             list.push(
                 row![
-                    text(name.to_owned()).size(13).font(BOLD).width(96),
+                    text(name.to_owned()).size(13).width(96),
                     text(detail.to_owned()).size(13).color(MUTED).width(Fill)
                 ]
                 .spacing(10),
@@ -553,7 +554,7 @@ fn repository_page(app: &App) -> Element<'_, Message> {
     .vertical_spacing(4);
     let body: Element<'_, Message> = match viewed {
         Some((name, body)) => column![
-            text(name.to_owned()).size(15).font(BOLD),
+            text(name.to_owned()).size(15),
             scroll(text(body.to_owned()).size(12).font(Font::MONOSPACE))
                 .width(Fill)
                 .height(Fill),
@@ -575,6 +576,16 @@ fn repository_page(app: &App) -> Element<'_, Message> {
     ]
     .spacing(16)
     .into()
+}
+
+fn age(at_ms: u64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
+    match now.saturating_sub(at_ms) / 60_000 {
+        0 => "now".to_owned(),
+        minutes @ 1..60 => format!("{minutes}m"),
+        minutes @ 60..1440 => format!("{}h", minutes / 60),
+        minutes => format!("{}d", minutes / 1440),
+    }
 }
 
 fn status_look(status: &str) -> (&'static str, Color) {
@@ -599,7 +610,7 @@ fn clipped(text: &str, limit: usize) -> String {
 }
 
 fn heading<'a>(title: &'a str) -> Element<'a, Message> {
-    text(title.to_uppercase()).size(10).font(BOLD).color(FAINT).into()
+    text(title.to_uppercase()).size(10).color(FAINT).into()
 }
 
 fn link<'a>(label: impl text::IntoFragment<'a>, target: &str) -> Element<'a, Message> {
@@ -642,7 +653,7 @@ fn dot<'a>(color: Color) -> Container<'a, Message> {
 }
 
 fn pill<'a>(label: &'a str, color: Color) -> Container<'a, Message> {
-    container(text(label).size(11).font(BOLD).color(color))
+    container(text(label).size(11).color(color))
         .padding([3, 9])
         .style(move |_| container::Style {
             background: Some(tint(color).into()),

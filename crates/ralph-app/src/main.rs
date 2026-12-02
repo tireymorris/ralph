@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     let result = iced::application(move || App::new(Engine::open(repo.clone())), update, view)
         .title("Ralph")
         .theme(|_: &App| theme())
-        .window_size(WINDOW)
+        .window(window())
         .subscription(|_| iced::time::every(REFRESH).map(|_| Message::Tick))
         .run();
     match result {
@@ -31,6 +31,20 @@ fn main() -> ExitCode {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn window() -> iced::window::Settings {
+    iced::window::Settings {
+        size: iced::Size::new(WINDOW.0, WINDOW.1),
+        min_size: Some(iced::Size::new(960.0, 600.0)),
+        #[cfg(target_os = "macos")]
+        platform_specific: iced::window::settings::PlatformSpecific {
+            title_hidden: true,
+            titlebar_transparent: true,
+            fullsize_content_view: true,
+        },
+        ..iced::window::Settings::default()
     }
 }
 

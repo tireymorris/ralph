@@ -66,6 +66,14 @@ impl Entry {
                 };
                 (tone, first_line())
             }
+            Event::WorktreeCreated { branch, .. } => (Tone::Quiet, format!("working on branch {branch}")),
+            Event::DemoRecorded { demo, failure: None, .. } => {
+                let video = if demo.video.is_some() { "a video and " } else { "" };
+                let shots = demo.screenshots.len();
+                let noun = if shots == 1 { "screenshot" } else { "screenshots" };
+                (Tone::Good, format!("recorded a demo of {}: {video}{shots} {noun}", demo.flow))
+            }
+            Event::DemoRecorded { .. } => (Tone::Bad, first_line()),
             Event::RunFailed { .. } | Event::RunCancelled | Event::CancelRequested => (Tone::Bad, described),
             Event::QuestionsAsked { .. } | Event::ApprovalRequested { .. } => (Tone::Wait, first_line()),
             Event::RevisionRequested { .. } | Event::RecoveryStarted { .. } => (Tone::Wait, described),
@@ -100,6 +108,7 @@ pub struct RunRow {
     pub status: &'static str,
     pub prompt: String,
     pub selected: bool,
+    pub updated_at_ms: u64,
 }
 
 pub struct App {
@@ -358,6 +367,7 @@ impl App {
                 id: run.id.clone(),
                 status: run.state.status.label(),
                 prompt: run.state.prompt.clone(),
+                updated_at_ms: run.state.updated_at_ms,
                 selected: self.selected.as_ref() == Some(&run.id),
             })
             .collect()
