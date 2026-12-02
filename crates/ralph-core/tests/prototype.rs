@@ -64,7 +64,7 @@ fn a_change_with_a_user_interface_is_prototyped_for_approval_on_a_throwaway_bran
     };
     assert_eq!(artifact, "prototype");
     assert!(
-        content.contains("A settings page with one toggle.") && content.contains("settings.png"),
+        content.contains("A settings page with one toggle.") && content.contains("1 screenshot"),
         "{content}"
     );
     let prototype = state.prototype.clone().expect("the prototype is recorded on the run");

@@ -5,7 +5,7 @@ use iced::widget::{
     Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_editor,
     text_input,
 };
-use iced::{Background, Border, Center, Color, Element, Fill, FillPortion, Font, Padding, Theme, theme};
+use iced::{Background, Border, Center, Color, ContentFit, Element, Fill, FillPortion, Font, Padding, Theme, theme};
 use ralph_core::fragments::FragmentSource;
 use ralph_core::present;
 use ralph_core::state::{RunState, Waiting};
@@ -28,7 +28,8 @@ const WARN: Color = Color::from_rgb8(0xF2, 0xA6, 0x3B);
 const BAD: Color = Color::from_rgb8(0xF0, 0x61, 0x6D);
 
 const TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
-const SCREENSHOT_HEIGHT: f32 = 180.0;
+const THUMB: (f32, f32) = (112.0, 70.0);
+const TRANSCRIPT_HEIGHT: f32 = 96.0;
 const LONG_NOTE: usize = 24;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
@@ -298,10 +299,18 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         Some(Waiting::Approval { artifact, .. }) => main = main.push(review_form(app, artifact)),
         None => {}
     }
-    if !matches!(app.waiting(), Some(Waiting::Approval { .. })) {
+    let reviewing = matches!(app.waiting(), Some(Waiting::Approval { .. }));
+    if !reviewing {
         main = main.push(note_form(app));
     }
-    main = main.push(activity(app.log(), asking));
+    let showing = match viewer(app).filter(|_| !reviewing) {
+        Some(viewer) => {
+            main = main.push(card(column![heading("Demo"), viewer].spacing(10)).height(FillPortion(3)));
+            true
+        }
+        None => false,
+    };
+    main = main.push(activity(app.log(), asking || showing));
 
     let mut body = row![main].spacing(16).height(Fill);
     if let Some(details) = details(app) {
@@ -417,9 +426,17 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         .padding([9, 18])
         .style(|_, status| solid(GOOD, status))
         .on_press(Message::ApprovePressed);
+    let document = scroll(document).width(Fill).height(Fill);
+    let body: Element<'_, Message> = match viewer(app) {
+        Some(viewer) => row![container(viewer).width(FillPortion(3)), container(document).width(FillPortion(2))]
+            .spacing(16)
+            .height(Fill)
+            .into(),
+        None => document.into(),
+    };
     let content = column![
         attention(format!("Review the {artifact}")),
-        scroll(document).width(Fill).height(Fill),
+        body,
         row![feedback, revise, approve].spacing(8),
     ]
     .spacing(12);
@@ -496,27 +513,91 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
 }
 
 fn details(app: &App) -> Option<Element<'_, Message>> {
-    let (sections, shots) = (app.sections(), app.gallery());
-    if sections.is_empty() && shots.is_empty() {
+    let sections = app.sections();
+    if sections.is_empty() {
         return None;
     }
-    let mut cards = sections.into_iter().fold(column![].spacing(12), |cards, section| {
+    let cards = sections.into_iter().fold(column![].spacing(12), |cards, section| {
         let rows: Column<'_, Message> = section.rows.into_iter().map(detail_row).collect();
         cards.push(card(column![heading(section.title), rows.spacing(12)].spacing(10)))
     });
-    if !shots.is_empty() {
-        let pictures: Column<'_, Message> = shots.iter().map(|path| screenshot(path)).collect();
-        cards = cards.push(card(column![heading("Screenshots"), pictures.spacing(10)].spacing(10)));
-    }
     Some(scroll(cards).width(DETAILS_WIDTH).height(Fill).into())
 }
 
-fn screenshot<'a>(path: &Path) -> Element<'a, Message> {
-    button(image(path.to_path_buf()).width(Fill).height(SCREENSHOT_HEIGHT))
-        .padding(0)
-        .style(button::text)
-        .on_press(Message::Opened(path.to_string_lossy().into_owned()))
-        .into()
+fn viewer(app: &App) -> Option<Element<'_, Message>> {
+    let shots = app.shots();
+    let transcript = app.transcript().map(|said| {
+        let lines = scroll(text(said).size(11).font(Font::MONOSPACE).color(MUTED)).width(Fill);
+        container(lines).padding(10).width(Fill).style(|_| well(LINE))
+    });
+    let Some(current) = shots.get(app.shot()).cloned() else {
+        return transcript.map(|transcript| transcript.height(Fill).into());
+    };
+    let control = |label: &'static str, message: Message| {
+        button(text(label).size(12))
+            .padding([5, 10])
+            .style(|_, status| outline(INK, status))
+            .on_press(message)
+    };
+    let mut bar = row![text(current.caption).size(12).color(MUTED).width(Fill)]
+        .spacing(6)
+        .align_y(Center);
+    if shots.len() > 1 {
+        bar = bar
+            .push(control("Back", Message::ShotStepped(false)))
+            .push(control(if app.playing() { "Pause" } else { "Play" }, Message::PlayToggled))
+            .push(control("Next", Message::ShotStepped(true)));
+    }
+    let picture = button(
+        container(
+            image(current.path.clone())
+                .content_fit(ContentFit::Contain)
+                .width(Fill)
+                .height(Fill),
+        )
+        .padding(8)
+        .center(Fill)
+        .style(|_| well(LINE)),
+    )
+    .padding(0)
+    .width(Fill)
+    .height(Fill)
+    .style(button::text)
+    .on_press(Message::Opened(current.path.to_string_lossy().into_owned()));
+    let mut content = column![bar, picture].spacing(10).height(Fill);
+    if shots.len() > 1 {
+        let selected = app.shot();
+        let thumbs = shots.into_iter().enumerate().map(|(index, shot)| {
+            let edge = if index == selected { ACCENT } else { LINE };
+            button(
+                container(image(shot.path).content_fit(ContentFit::Cover).width(THUMB.0).height(THUMB.1))
+                    .padding(2)
+                    .style(move |_| well(edge)),
+            )
+            .padding(0)
+            .style(button::text)
+            .on_press(Message::ShotSelected(index))
+            .into()
+        });
+        let bar = scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(4);
+        content = content.push(scrollable(Row::with_children(thumbs).spacing(6)).direction(scrollable::Direction::Horizontal(bar)));
+    }
+    if let Some(transcript) = transcript {
+        content = content.push(transcript.height(TRANSCRIPT_HEIGHT));
+    }
+    Some(content.into())
+}
+
+fn well(edge: Color) -> container::Style {
+    container::Style {
+        background: Some(CANVAS.into()),
+        border: Border {
+            color: edge,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..container::Style::default()
+    }
 }
 
 fn detail_row<'a>(row: present::Row) -> Element<'a, Message> {

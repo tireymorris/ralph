@@ -45,6 +45,10 @@ pub enum Message {
     RunSelected(RunId),
     FragmentSelected(String),
     TabSelected(Tab),
+    ShotSelected(usize),
+    ShotStepped(bool),
+    PlayToggled,
+    Beat,
     Opened(String),
     Tick,
 }
@@ -58,7 +62,17 @@ pub struct RunRow {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shot {
+    pub path: PathBuf,
+    pub caption: String,
+    pub transcript: Option<PathBuf>,
+}
+
 pub struct App {
+    shot: usize,
+    playing: bool,
+    transcript: Option<(PathBuf, String)>,
     engine: Engine,
     runs: Vec<RunSummary>,
     selected: Option<RunId>,
@@ -100,6 +114,9 @@ impl App {
         let listed = recents_file.as_ref().and_then(|file| std::fs::read_to_string(file).ok());
         let recents = listed.unwrap_or_default().lines().map(PathBuf::from).collect();
         let mut app = Self {
+            shot: 0,
+            playing: false,
+            transcript: None,
             engine,
             runs: Vec::new(),
             selected: None,
@@ -320,6 +337,24 @@ impl App {
                 self.notice = None;
             }
             Message::Opened(target) => self.error = open::that_detached(&target).err().map(|error| format!("{target}: {error}")),
+            Message::ShotSelected(shot) => {
+                self.playing = false;
+                self.show(shot);
+            }
+            Message::ShotStepped(forward) => {
+                self.playing = false;
+                self.step(forward);
+            }
+            Message::PlayToggled => {
+                self.playing = !self.playing;
+                if self.playing && self.shot + 1 >= self.shots().len() {
+                    self.show(0);
+                }
+            }
+            Message::Beat => {
+                self.step(true);
+                self.playing = self.playing && self.shot + 1 < self.shots().len();
+            }
             Message::Tick => self.refresh(),
         }
     }
@@ -425,11 +460,65 @@ impl App {
     }
 
     pub fn gallery(&self) -> Vec<PathBuf> {
+        self.shots().into_iter().map(|shot| shot.path).collect()
+    }
+
+    pub fn shots(&self) -> Vec<Shot> {
+        let numbered = |title: &str, paths: &[PathBuf], transcript: Option<&PathBuf>| -> Vec<Shot> {
+            let shot = |(index, path): (usize, &PathBuf)| Shot {
+                path: path.clone(),
+                caption: format!("{title}, {} of {}", index + 1, paths.len()),
+                transcript: transcript.cloned(),
+            };
+            paths.iter().enumerate().map(shot).collect()
+        };
         if matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "prototype") {
-            return self.prototype_screenshots().to_vec();
+            return numbered("Prototype", self.prototype_screenshots(), None);
         }
         let demos = self.selected_run().map(|run| run.state.demos.as_slice()).unwrap_or_default();
-        demos.iter().flat_map(|demo| demo.screenshots.iter().cloned()).collect()
+        demos
+            .iter()
+            .flat_map(|demo| numbered(&demo.flow, &demo.screenshots, demo.transcript.as_ref()))
+            .collect()
+    }
+
+    pub fn shot(&self) -> usize {
+        self.shot
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    pub fn transcript(&self) -> Option<&str> {
+        self.transcript.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    fn step(&mut self, forward: bool) {
+        let last = self.shots().len().saturating_sub(1);
+        self.show(if forward {
+            (self.shot + 1).min(last)
+        } else {
+            self.shot.saturating_sub(1)
+        });
+    }
+
+    fn show(&mut self, shot: usize) {
+        self.shot = shot;
+        self.read_transcript();
+    }
+
+    fn read_transcript(&mut self) {
+        let shots = self.shots();
+        self.shot = self.shot.min(shots.len().saturating_sub(1));
+        let demos = self.selected_run().map(|run| run.state.demos.as_slice()).unwrap_or_default();
+        let wanted = match shots.get(self.shot) {
+            Some(shot) => shot.transcript.clone(),
+            None => demos.iter().find_map(|demo| demo.transcript.clone()),
+        };
+        if wanted.as_ref() != self.transcript.as_ref().map(|(path, _)| path) {
+            self.transcript = wanted.and_then(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text)));
+        }
     }
 
     pub fn prototype_screenshots(&self) -> &[PathBuf] {
@@ -458,6 +547,8 @@ impl App {
 
     fn select(&mut self, run: RunId) {
         self.selected = Some(run);
+        self.shot = 0;
+        self.playing = false;
         self.log.clear();
         self.next_seq = 0;
         self.refresh();
@@ -505,6 +596,7 @@ impl App {
                 (content, items)
             });
         }
+        self.read_transcript();
         let Some(run) = self.selected.clone() else { return };
         let worktree = self.selected_state().and_then(|state| state.worktree.clone());
         let places: Vec<String> = worktree

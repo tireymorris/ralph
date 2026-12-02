@@ -890,13 +890,15 @@ impl Worker<'_> {
             if !approve {
                 return Ok(());
             }
-            let shown: Vec<String> = screenshots.iter().map(|path| format!("- {}", path.display())).collect();
-            let shown = if shown.is_empty() { "- none".to_owned() } else { shown.join("\n") };
             let mark = self.store.controls(self.id)?.len();
             self.emit(Event::ApprovalRequested {
                 phase: brief.phase.to_owned(),
                 artifact: PROTOTYPE.to_owned(),
-                content: format!("{}\n\nBranch: {branch}\nScreenshots:\n{shown}", notes.trim()),
+                content: format!(
+                    "{}\n\nIt is on the branch `{branch}`, with {} to look at.",
+                    notes.trim(),
+                    plural(screenshots.len(), "screenshot", "screenshots")
+                ),
             })?;
             match self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? {
                 Control::Revise { feedback: text } => {

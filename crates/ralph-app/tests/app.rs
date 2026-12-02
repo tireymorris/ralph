@@ -372,6 +372,15 @@ fn a_runs_demo_is_listed_with_its_files() {
     assert!(demo.rows[0].links[0].target.ends_with("transcript.txt"));
     assert!(shows(&app, "tour") && shows(&app, "transcript.txt"));
     assert!(app.gallery().is_empty(), "a demo of commands has no pictures");
+    assert!(
+        app.transcript().is_some_and(|said| said.contains("hello")),
+        "{:?}",
+        app.transcript()
+    );
+    assert!(
+        shown(&app).iter().any(|shown| shown.contains("hello")),
+        "the transcript is read on the page"
+    );
 }
 
 #[test]
@@ -537,6 +546,8 @@ fn a_prototypes_screenshots_are_shown_while_it_waits_for_approval() {
 
     assert_eq!(app.prototype_screenshots().len(), 1);
     assert!(app.prototype_screenshots()[0].ends_with("page.png"));
+    assert_eq!(app.shots()[0].caption, "Prototype, 1 of 1");
+    assert!(shows(&app, "Prototype, 1 of 1") && !shows(&app, "Next"));
 }
 
 #[test]
@@ -591,7 +602,7 @@ fn on_screen(capability: Capability) -> &'static str {
         Capability::ListRuns => "CHANGES",
         Capability::ShowRun => "Completed",
         Capability::ListSlices => "SLICES",
-        Capability::ShowPrototype => "SCREENSHOTS",
+        Capability::ShowPrototype => "Prototype, 1 of 1",
         Capability::WatchRun => "ACTIVITY",
         Capability::ShowProfile => "CHECKS",
         Capability::ListFragments => "AGENTS",
