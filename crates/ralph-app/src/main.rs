@@ -53,20 +53,47 @@ fn view(app: &App) -> Element<'_, Message> {
         list.push(button(label).width(Fill).style(style).on_press(Message::RunSelected(run.id)))
     });
 
-    let profile = app
-        .profile_lines()
-        .iter()
-        .fold(column![].spacing(2), |lines, line| lines.push(text(line.as_str()).size(12)));
-
-    let timeline = app
-        .timeline()
-        .iter()
-        .fold(column![].spacing(2), |lines, line| lines.push(text(line.as_str()).size(14)));
-    let header = row![
-        text(app.selected_status().unwrap_or("no run selected")).size(18).width(Fill),
-        button("Cancel run").on_press_maybe(app.can_cancel().then_some(Message::CancelPressed)),
+    let lines = |lines: &[String]| {
+        lines
+            .iter()
+            .fold(column![].spacing(2), |list, line| list.push(text(line.clone()).size(12)))
+    };
+    let fragments = app.fragment_rows().iter().fold(column![].spacing(2), |list, (name, source)| {
+        let label = text(format!("{name} ({source})")).size(12);
+        list.push(
+            button(label)
+                .style(button::text)
+                .padding(2)
+                .on_press(Message::FragmentSelected(name.clone())),
+        )
+    });
+    let settings = column![
+        text("Pipeline").size(14),
+        lines(app.pipeline_lines()),
+        text("Repo profile").size(14),
+        lines(app.profile_lines()),
+        text("Fragments").size(14),
+        fragments,
     ]
-    .spacing(8);
+    .spacing(6);
+
+    let main_pane = if let Some((name, body)) = app.viewed_fragment() {
+        column![
+            text(format!("Fragment: {name}")).size(18),
+            scrollable(text(body.to_owned()).size(14)).width(Fill).height(Fill)
+        ]
+    } else {
+        let timeline = app
+            .timeline()
+            .iter()
+            .fold(column![].spacing(2), |lines, line| lines.push(text(line.as_str()).size(14)));
+        let header = row![
+            text(app.selected_status().unwrap_or("no run selected")).size(18).width(Fill),
+            button("Cancel run").on_press_maybe(app.can_cancel().then_some(Message::CancelPressed)),
+        ]
+        .spacing(8);
+        column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()]
+    };
 
     let mut page = column![text(app.repo_label()).size(12), composer].spacing(12);
     if let Some(error) = app.error() {
@@ -74,12 +101,10 @@ fn view(app: &App) -> Element<'_, Message> {
     }
     page = page.push(
         row![
-            column![scrollable(runs).height(Fill), text("Repo profile").size(14), profile]
-                .spacing(8)
-                .width(320),
-            column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()]
-                .spacing(8)
-                .width(Fill),
+            column![scrollable(runs).height(Fill), scrollable(settings).height(Fill)]
+                .spacing(12)
+                .width(340),
+            main_pane.spacing(8).width(Fill),
         ]
         .spacing(16)
         .height(Fill),

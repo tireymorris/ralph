@@ -121,6 +121,39 @@ fn the_repo_profile_is_shown_and_config_mistakes_are_reported() {
 }
 
 #[test]
+fn fragments_are_listed_with_their_source_and_can_be_read() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph/fragments")).unwrap();
+    std::fs::write(dir.path().join(".ralph/fragments/tdd.md"), "our tdd rules").unwrap();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    app.update(Message::PromptChanged("p".into()));
+    app.update(Message::StartPressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    let run = app.run_rows()[0].id.clone();
+
+    assert!(
+        app.fragment_rows().contains(&("tdd".to_owned(), "repo")),
+        "{:?}",
+        app.fragment_rows()
+    );
+    assert!(app.fragment_rows().contains(&("implement".to_owned(), "built-in")));
+
+    app.update(Message::FragmentSelected("tdd".into()));
+    assert_eq!(app.viewed_fragment(), Some(("tdd", "our tdd rules")));
+
+    app.update(Message::RunSelected(run));
+    assert_eq!(app.viewed_fragment(), None);
+}
+
+#[test]
+fn the_pipeline_is_shown() {
+    let dir = ralph_core::testkit::git_repo();
+    let app = app(&dir, MockRunner::with_lines(["x"]));
+
+    assert_eq!(app.pipeline_lines()[0], "implement: agent, prompt fragment implement");
+}
+
+#[test]
 fn every_engine_capability_has_a_place_in_the_app() {
     for capability in Capability::ALL {
         assert!(!App::surface_for(capability).is_empty());

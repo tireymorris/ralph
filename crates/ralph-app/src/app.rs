@@ -9,6 +9,7 @@ pub enum Message {
     StartPressed,
     CancelPressed,
     RunSelected(RunId),
+    FragmentSelected(String),
     Tick,
 }
 
@@ -29,6 +30,9 @@ pub struct App {
     prompt: String,
     error: Option<String>,
     profile_lines: Vec<String>,
+    pipeline_lines: Vec<String>,
+    fragment_rows: Vec<(String, &'static str)>,
+    viewed_fragment: Option<(String, String)>,
 }
 
 impl App {
@@ -42,6 +46,9 @@ impl App {
             prompt: String::new(),
             error: None,
             profile_lines: Vec::new(),
+            pipeline_lines: Vec::new(),
+            fragment_rows: Vec::new(),
+            viewed_fragment: None,
         };
         app.refresh();
         if let Some(latest) = app.runs.first().map(|run| run.id.clone()) {
@@ -58,6 +65,9 @@ impl App {
             Capability::ShowRun => "run header",
             Capability::WatchRun => "run timeline",
             Capability::ShowProfile => "profile panel",
+            Capability::ListFragments => "fragment list",
+            Capability::ShowFragment => "fragment viewer",
+            Capability::ShowPipeline => "pipeline panel",
         }
     }
 
@@ -80,7 +90,14 @@ impl App {
                     self.dispatch(Command::CancelRun { run });
                 }
             }
-            Message::RunSelected(run) => self.select(run),
+            Message::RunSelected(run) => {
+                self.viewed_fragment = None;
+                self.select(run);
+            }
+            Message::FragmentSelected(name) => match self.engine.fragments().and_then(|fragments| fragments.get(&name)) {
+                Ok(fragment) => self.viewed_fragment = Some((fragment.name, fragment.text)),
+                Err(error) => self.error = Some(error.to_string()),
+            },
             Message::Tick => self.refresh(),
         }
     }
@@ -95,6 +112,18 @@ impl App {
 
     pub fn profile_lines(&self) -> &[String] {
         &self.profile_lines
+    }
+
+    pub fn pipeline_lines(&self) -> &[String] {
+        &self.pipeline_lines
+    }
+
+    pub fn fragment_rows(&self) -> &[(String, &'static str)] {
+        &self.fragment_rows
+    }
+
+    pub fn viewed_fragment(&self) -> Option<(&str, &str)> {
+        self.viewed_fragment.as_ref().map(|(name, text)| (name.as_str(), text.as_str()))
     }
 
     pub fn timeline(&self) -> &[String] {
@@ -148,6 +177,13 @@ impl App {
             Ok(profile) => profile.describe(),
             Err(error) => vec![error.to_string()],
         };
+        self.pipeline_lines = match self.engine.pipeline() {
+            Ok(pipeline) => pipeline.describe(),
+            Err(error) => vec![error.to_string()],
+        };
+        if let Ok(fragments) = self.engine.fragments() {
+            self.fragment_rows = fragments.list().into_iter().map(|f| (f.name, f.source.label())).collect();
+        }
         match self.engine.runs() {
             Ok(runs) => self.runs = runs,
             Err(error) => self.error = Some(error.to_string()),

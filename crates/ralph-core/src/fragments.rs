@@ -43,6 +43,13 @@ pub struct FragmentInfo {
     pub source: FragmentSource,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FragmentDetail {
+    pub name: String,
+    pub source: FragmentSource,
+    pub text: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Fragments {
     entries: Arc<BTreeMap<String, (FragmentSource, String)>>,
@@ -75,6 +82,15 @@ impl Fragments {
 
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
+    }
+
+    pub fn get(&self, name: &str) -> Result<FragmentDetail> {
+        let (source, text) = self.entries.get(name).ok_or_else(|| missing(name))?;
+        Ok(FragmentDetail {
+            name: name.to_owned(),
+            source: *source,
+            text: text.clone(),
+        })
     }
 
     pub fn text(&self, name: &str) -> Result<&str> {

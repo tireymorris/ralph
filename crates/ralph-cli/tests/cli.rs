@@ -8,6 +8,7 @@ use serde_json::Value;
 fn ralph(repo: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ralph"));
     command.arg("--repo").arg(repo).args(args).env("RALPH_RUNNER", "mock");
+    command.env("RALPH_CONFIG_DIR", repo.join(".no-user-config"));
     for (key, value) in env {
         command.env(key, value);
     }
@@ -119,4 +120,38 @@ fn the_repo_profile_is_shown_as_json_and_as_text() {
 
     let text = ralph(repo.path(), &[], &["profile", "show"]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("test: cargo test --workspace (detected)"));
+}
+
+#[test]
+fn fragments_can_be_listed_and_read_with_their_source() {
+    let repo = ralph_core::testkit::git_repo();
+    let user = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(user.path().join("fragments")).unwrap();
+    std::fs::write(user.path().join("fragments/tdd.md"), "my tdd rules").unwrap();
+    let env = [("RALPH_CONFIG_DIR", user.path().to_str().unwrap())];
+
+    let listed = json(&ralph(repo.path(), &env, &["--json", "fragment", "list"]));
+    let source_of = |name: &str| listed.as_array().unwrap().iter().find(|f| f["name"] == name).unwrap()["source"].clone();
+    assert_eq!(source_of("tdd"), "user");
+    assert_eq!(source_of("implement"), "builtin");
+
+    let shown = ralph(repo.path(), &env, &["fragment", "show", "tdd"]);
+    assert_eq!(String::from_utf8_lossy(&shown.stdout).trim(), "my tdd rules");
+
+    let missing = ralph(repo.path(), &env, &["fragment", "show", "nope"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("nope"));
+}
+
+#[test]
+fn the_pipeline_is_shown_as_json_and_as_text() {
+    let repo = ralph_core::testkit::git_repo();
+
+    let shown = json(&ralph(repo.path(), &[], &["--json", "pipeline", "show"]));
+    assert_eq!(shown["phases"][0]["name"], "implement");
+    assert_eq!(shown["phases"][0]["kind"], "agent");
+    assert_eq!(shown["phases"][1]["kind"], "gate");
+
+    let text = ralph(repo.path(), &[], &["pipeline", "show"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("implement: agent, prompt fragment implement"));
 }

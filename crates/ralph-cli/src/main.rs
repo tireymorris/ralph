@@ -39,6 +39,26 @@ enum Area {
     /// Inspect what Ralph knows about this repository
     #[command(subcommand)]
     Profile(ProfileAction),
+    /// Inspect the prompt fragments Ralph sends to agents
+    #[command(subcommand)]
+    Fragment(FragmentAction),
+    /// Inspect the phases a run goes through
+    #[command(subcommand)]
+    Pipeline(PipelineAction),
+}
+
+#[derive(Subcommand)]
+enum FragmentAction {
+    /// List fragments and where each one comes from
+    List,
+    /// Print one fragment's text
+    Show { name: String },
+}
+
+#[derive(Subcommand)]
+enum PipelineAction {
+    /// Show the phases a run goes through, in order
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -70,6 +90,9 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::ShowRun => ["run", "show"],
         Capability::WatchRun => ["run", "watch"],
         Capability::ShowProfile => ["profile", "show"],
+        Capability::ListFragments => ["fragment", "list"],
+        Capability::ShowFragment => ["fragment", "show"],
+        Capability::ShowPipeline => ["pipeline", "show"],
     }
 }
 
@@ -93,11 +116,23 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         Area::Run(action) => action,
         Area::Profile(ProfileAction::Show) => {
             let profile = engine.profile()?;
-            if cli.json {
-                println!("{}", serde_json::to_string(&profile)?);
-            } else {
-                profile.describe().iter().for_each(|line| println!("{line}"));
-            }
+            print(cli, &profile, profile.describe())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Area::Fragment(FragmentAction::List) => {
+            let fragments = engine.fragments()?.list();
+            let lines = fragments.iter().map(|f| format!("{} ({})", f.name, f.source.label())).collect();
+            print(cli, &fragments, lines)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Area::Fragment(FragmentAction::Show { name }) => {
+            let fragment = engine.fragments()?.get(name)?;
+            print(cli, &fragment, vec![fragment.text.clone()])?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Area::Pipeline(PipelineAction::Show) => {
+            let pipeline = engine.pipeline()?;
+            print(cli, &pipeline, pipeline.describe())?;
             return Ok(ExitCode::SUCCESS);
         }
     };
@@ -128,6 +163,15 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         RunAction::Watch { run } => return watch(cli, &engine, run),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn print(cli: &Cli, value: &impl serde::Serialize, lines: Vec<String>) -> Result<()> {
+    if cli.json {
+        println!("{}", serde_json::to_string(value)?);
+    } else {
+        lines.iter().for_each(|line| println!("{line}"));
+    }
+    Ok(())
 }
 
 fn report(cli: &Cli, outcome: &Outcome) -> Result<()> {

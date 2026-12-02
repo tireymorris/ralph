@@ -2425,6 +2425,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ralph-core",
+ "serde",
  "serde_json",
  "tempfile",
 ]
