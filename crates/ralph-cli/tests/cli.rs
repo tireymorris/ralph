@@ -27,7 +27,11 @@ fn json_lines(output: &Output) -> Vec<Value> {
 }
 
 fn start(repo: &Path, env: &[(&str, &str)], prompt: &str) -> String {
-    let output = ralph(repo, env, &["--json", "run", "start", prompt]);
+    start_with(repo, env, &["--json", "run", "start", "--auto", prompt])
+}
+
+fn start_with(repo: &Path, env: &[(&str, &str)], args: &[&str]) -> String {
+    let output = ralph(repo, env, args);
     assert!(output.status.success(), "{output:?}");
     let started = json(&output);
     assert_eq!(started["outcome"], "run_started");
@@ -47,7 +51,11 @@ fn an_agent_can_start_a_run_and_watch_it_complete() {
         .map(|e| e["type"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(types.first().map(String::as_str), Some("run_created"));
-    assert_eq!(types.iter().filter(|t| *t == "output").count(), 2);
+    assert_eq!(
+        types.iter().filter(|t| *t == "output").count(),
+        5,
+        "a note for the skipped questions, then two lines each from the plan and the implementation"
+    );
     assert!(types.contains(&"phase_started".to_owned()));
     assert_eq!(types.last().map(String::as_str), Some("run_completed"));
 
@@ -148,10 +156,62 @@ fn the_pipeline_is_shown_as_json_and_as_text() {
     let repo = ralph_core::testkit::git_repo();
 
     let shown = json(&ralph(repo.path(), &[], &["--json", "pipeline", "show"]));
-    assert_eq!(shown["phases"][0]["name"], "implement");
-    assert_eq!(shown["phases"][0]["kind"], "agent");
-    assert_eq!(shown["phases"][1]["kind"], "gate");
+    assert_eq!(shown["phases"][0]["kind"], "ask");
+    assert_eq!(shown["phases"][1]["produces"], "plan");
+    assert_eq!(shown["phases"][1]["approve"], true);
+    assert_eq!(shown["phases"][2]["name"], "implement");
+    assert_eq!(shown["phases"][3]["kind"], "gate");
 
     let text = ralph(repo.path(), &[], &["pipeline", "show"]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("implement: agent, prompt fragment implement"));
+}
+
+fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
+    let watched = ralph(repo, &[], &["--json", "run", "watch", run]);
+    (watched.status.code(), json_lines(&watched).pop().unwrap())
+}
+
+#[test]
+fn an_agent_can_answer_questions_request_changes_and_approve_the_plan() {
+    let repo = ralph_core::testkit::git_repo();
+    let questions = [("RALPH_MOCK_QUESTIONS", "- Which database?\n")];
+    let run = start_with(repo.path(), &questions, &["--json", "run", "start", "add a thing"]);
+
+    let (code, last) = watch(repo.path(), &run);
+    assert_eq!((code, last["type"].as_str()), (Some(2), Some("questions_asked")));
+    let shown = json(&ralph(repo.path(), &[], &["--json", "run", "show", &run]));
+    assert_eq!(shown["status"], "waiting");
+    assert_eq!(shown["waiting"]["for"], "answers");
+    assert_eq!(shown["waiting"]["questions"][0], "Which database?");
+
+    let answered = json(&ralph(repo.path(), &[], &["--json", "run", "answer", &run, "postgres"]));
+    assert_eq!(answered["outcome"], "answered");
+    let (code, last) = watch(repo.path(), &run);
+    assert_eq!((code, last["type"].as_str()), (Some(2), Some("approval_requested")));
+
+    let revised = json(&ralph(repo.path(), &[], &["--json", "run", "revise", &run, "make it smaller"]));
+    assert_eq!(revised["outcome"], "revision_requested");
+    let (code, last) = watch(repo.path(), &run);
+    assert_eq!((code, last["type"].as_str()), (Some(2), Some("approval_requested")));
+
+    let approved = json(&ralph(repo.path(), &[], &["--json", "run", "approve", &run]));
+    assert_eq!(approved["outcome"], "approved");
+    let (code, last) = watch(repo.path(), &run);
+    assert_eq!((code, last["type"].as_str()), (Some(0), Some("run_completed")));
+}
+
+#[test]
+fn a_person_watching_a_waiting_run_is_told_how_to_reply() {
+    let repo = ralph_core::testkit::git_repo();
+    let questions = [("RALPH_MOCK_QUESTIONS", "- Which database?\n")];
+    let run = start_with(repo.path(), &questions, &["--json", "run", "start", "add a thing"]);
+
+    let watched = ralph(repo.path(), &[], &["run", "watch", &run]);
+    let rejected = ralph(repo.path(), &[], &["run", "approve", &run]);
+
+    let text = String::from_utf8_lossy(&watched.stdout);
+    assert!(text.contains("1. Which database?"), "{text}");
+    assert!(text.contains(&format!("ralph run answer {run}")), "{text}");
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("is not waiting for approval"));
 }

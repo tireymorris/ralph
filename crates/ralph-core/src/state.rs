@@ -10,6 +10,7 @@ use crate::id::RunId;
 pub enum Status {
     Pending,
     Running,
+    Waiting,
     Cancelling,
     Completed,
     Failed,
@@ -25,6 +26,7 @@ impl Status {
         match self {
             Status::Pending => "pending",
             Status::Running => "running",
+            Status::Waiting => "waiting",
             Status::Cancelling => "cancelling",
             Status::Completed => "completed",
             Status::Failed => "failed",
@@ -34,9 +36,18 @@ impl Status {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "for", rename_all = "snake_case")]
+pub enum Waiting {
+    Answers { phase: String, questions: Vec<String> },
+    Approval { phase: String, artifact: String, content: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunState {
     pub status: Status,
     pub prompt: String,
+    pub auto: bool,
+    pub waiting: Option<Waiting>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub error: Option<String>,
@@ -51,10 +62,12 @@ impl RunState {
         let mut state: Option<Self> = None;
         for record in records {
             match (&mut state, &record.event) {
-                (None, Event::RunCreated { prompt }) => {
+                (None, Event::RunCreated { prompt, auto }) => {
                     state = Some(Self {
                         status: Status::Pending,
                         prompt: prompt.clone(),
+                        auto: *auto,
+                        waiting: None,
                         created_at_ms: record.at_ms,
                         updated_at_ms: record.at_ms,
                         error: None,
@@ -86,14 +99,34 @@ impl RunState {
                 self.worktree = Some(path.clone());
                 self.branch = Some(branch.clone());
             }
-            Event::CancelRequested => self.status = Status::Cancelling,
-            Event::RunCompleted => self.status = Status::Completed,
-            Event::RunCancelled => self.status = Status::Cancelled,
+            Event::QuestionsAsked { phase, questions } => self.wait(Waiting::Answers {
+                phase: phase.clone(),
+                questions: questions.clone(),
+            }),
+            Event::ApprovalRequested { phase, artifact, content } => self.wait(Waiting::Approval {
+                phase: phase.clone(),
+                artifact: artifact.clone(),
+                content: content.clone(),
+            }),
+            Event::QuestionsAnswered { .. } | Event::Approved { .. } | Event::RevisionRequested { .. } => self.leave(Status::Running),
+            Event::CancelRequested => self.leave(Status::Cancelling),
+            Event::RunCompleted => self.leave(Status::Completed),
+            Event::RunCancelled => self.leave(Status::Cancelled),
             Event::RunFailed { error } => {
-                self.status = Status::Failed;
+                self.leave(Status::Failed);
                 self.error = Some(error.clone());
             }
         }
+    }
+
+    fn wait(&mut self, waiting: Waiting) {
+        self.status = Status::Waiting;
+        self.waiting = Some(waiting);
+    }
+
+    fn leave(&mut self, status: Status) {
+        self.status = status;
+        self.waiting = None;
     }
 }
 

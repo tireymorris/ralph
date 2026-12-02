@@ -4,14 +4,20 @@ use crate::id::RunId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    StartRun { prompt: String },
+    StartRun { prompt: String, auto: bool },
     CancelRun { run: RunId },
+    AnswerQuestions { run: RunId, answers: Vec<String> },
+    Approve { run: RunId },
+    Revise { run: RunId, feedback: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     StartRun,
     CancelRun,
+    AnswerQuestions,
+    Approve,
+    Revise,
     ListRuns,
     ShowRun,
     WatchRun,
@@ -22,9 +28,12 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 9] = [
+    pub const ALL: [Capability; 12] = [
         Capability::StartRun,
         Capability::CancelRun,
+        Capability::AnswerQuestions,
+        Capability::Approve,
+        Capability::Revise,
         Capability::ListRuns,
         Capability::ShowRun,
         Capability::WatchRun,
@@ -40,6 +49,9 @@ impl Command {
         match self {
             Command::StartRun { .. } => Capability::StartRun,
             Command::CancelRun { .. } => Capability::CancelRun,
+            Command::AnswerQuestions { .. } => Capability::AnswerQuestions,
+            Command::Approve { .. } => Capability::Approve,
+            Command::Revise { .. } => Capability::Revise,
         }
     }
 }
@@ -49,4 +61,7 @@ impl Command {
 pub enum Outcome {
     RunStarted { run: RunId },
     CancelRequested { run: RunId },
+    Answered { run: RunId },
+    Approved { run: RunId },
+    RevisionRequested { run: RunId },
 }

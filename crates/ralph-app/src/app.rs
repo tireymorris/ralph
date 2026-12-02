@@ -1,13 +1,19 @@
 use ralph_core::command::{Capability, Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
-use ralph_core::state::RunSummary;
+use ralph_core::state::{RunSummary, Waiting};
 
 #[derive(Debug, Clone)]
 pub enum Message {
     PromptChanged(String),
+    AutoToggled(bool),
     StartPressed,
     CancelPressed,
+    AnswerChanged(usize, String),
+    AnswersSubmitted,
+    FeedbackChanged(String),
+    RevisePressed,
+    ApprovePressed,
     RunSelected(RunId),
     FragmentSelected(String),
     Tick,
@@ -28,6 +34,9 @@ pub struct App {
     timeline: Vec<String>,
     next_seq: u64,
     prompt: String,
+    auto: bool,
+    answers: Vec<String>,
+    feedback: String,
     error: Option<String>,
     profile_lines: Vec<String>,
     pipeline_lines: Vec<String>,
@@ -44,6 +53,9 @@ impl App {
             timeline: Vec::new(),
             next_seq: 0,
             prompt: String::new(),
+            auto: false,
+            answers: Vec::new(),
+            feedback: String::new(),
             error: None,
             profile_lines: Vec::new(),
             pipeline_lines: Vec::new(),
@@ -61,6 +73,9 @@ impl App {
         match capability {
             Capability::StartRun => "prompt composer",
             Capability::CancelRun => "cancel button",
+            Capability::AnswerQuestions => "question form",
+            Capability::Approve => "approve button",
+            Capability::Revise => "request changes form",
             Capability::ListRuns => "run list",
             Capability::ShowRun => "run header",
             Capability::WatchRun => "run timeline",
@@ -80,9 +95,39 @@ impl App {
             Message::StartPressed => {
                 if let Some(Outcome::RunStarted { run }) = self.dispatch(Command::StartRun {
                     prompt: self.prompt.clone(),
+                    auto: self.auto,
                 }) {
                     self.prompt.clear();
                     self.select(run);
+                }
+            }
+            Message::AutoToggled(auto) => self.auto = auto,
+            Message::AnswerChanged(index, answer) => {
+                if let Some(slot) = self.answers.get_mut(index) {
+                    *slot = answer;
+                }
+            }
+            Message::AnswersSubmitted => {
+                if let Some(run) = self.selected.clone() {
+                    let answers = self.answers.clone();
+                    self.dispatch(Command::AnswerQuestions { run, answers });
+                }
+            }
+            Message::FeedbackChanged(feedback) => {
+                self.feedback = feedback;
+                self.error = None;
+            }
+            Message::RevisePressed => {
+                if let Some(run) = self.selected.clone() {
+                    let feedback = self.feedback.clone();
+                    if self.dispatch(Command::Revise { run, feedback }).is_some() {
+                        self.feedback.clear();
+                    }
+                }
+            }
+            Message::ApprovePressed => {
+                if let Some(run) = self.selected.clone() {
+                    self.dispatch(Command::Approve { run });
                 }
             }
             Message::CancelPressed => {
@@ -104,6 +149,22 @@ impl App {
 
     pub fn prompt(&self) -> &str {
         &self.prompt
+    }
+
+    pub fn auto(&self) -> bool {
+        self.auto
+    }
+
+    pub fn waiting(&self) -> Option<&Waiting> {
+        self.selected_run().and_then(|run| run.state.waiting.as_ref())
+    }
+
+    pub fn answers(&self) -> &[String] {
+        &self.answers
+    }
+
+    pub fn feedback(&self) -> &str {
+        &self.feedback
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -188,6 +249,11 @@ impl App {
             Ok(runs) => self.runs = runs,
             Err(error) => self.error = Some(error.to_string()),
         }
+        let questions = match self.waiting() {
+            Some(Waiting::Answers { questions, .. }) => questions.len(),
+            _ => 0,
+        };
+        self.answers.resize(questions, String::new());
         let Some(run) = &self.selected else { return };
         if let Ok(records) = self.engine.events(run, self.next_seq) {
             for record in records {

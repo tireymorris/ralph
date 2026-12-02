@@ -45,7 +45,7 @@ fn a_repo_fragment_replaces_the_built_in_one_of_the_same_name() {
         fragments
             .render(
                 "implement",
-                &json!({"prompt": "p", "profile": {"commands": {}, "context_files": []}})
+                &json!({"prompt": "p", "artifacts": {}, "profile": {"commands": {}, "context_files": []}})
             )
             .unwrap()
             .contains("Our house TDD rules.")
@@ -90,6 +90,7 @@ fn rendering_fills_in_the_prompt_and_the_repos_commands() {
     let repo = tempfile::tempdir().unwrap();
     let fragments = Fragments::load(repo.path(), None).unwrap();
     let context = json!({
+        "artifacts": {},
         "prompt": "add a logout button",
         "profile": {"commands": {"test": {"run": "cargo test --workspace"}}, "context_files": ["CLAUDE.md"]},
     });

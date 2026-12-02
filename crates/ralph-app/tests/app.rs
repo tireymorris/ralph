@@ -7,9 +7,25 @@ use ralph_app::app::{App, Message};
 use ralph_core::command::Capability;
 use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::runner::MockRunner;
+use ralph_core::state::Waiting;
 
 fn app(dir: &tempfile::TempDir, runner: MockRunner) -> App {
+    let mut app = interactive_app(dir, runner);
+    app.update(Message::AutoToggled(true));
+    app
+}
+
+fn interactive_app(dir: &tempfile::TempDir, runner: MockRunner) -> App {
     App::new(Engine::with_spawner(dir.path(), Box::new(ThreadSpawner::new(Arc::new(runner)))))
+}
+
+fn start(app: &mut App) {
+    app.update(Message::PromptChanged("add a thing".into()));
+    app.update(Message::StartPressed);
+}
+
+fn waiting_for_approval(app: &App) -> bool {
+    matches!(app.waiting(), Some(Waiting::Approval { .. }))
 }
 
 fn tick_until(app: &mut App, done: impl Fn(&App) -> bool) {
@@ -150,7 +166,10 @@ fn the_pipeline_is_shown() {
     let dir = ralph_core::testkit::git_repo();
     let app = app(&dir, MockRunner::with_lines(["x"]));
 
-    assert_eq!(app.pipeline_lines()[0], "implement: agent, prompt fragment implement");
+    assert_eq!(
+        app.pipeline_lines()[1],
+        "plan: agent, prompt fragment plan, writes the plan, waits for approval"
+    );
 }
 
 #[test]
@@ -158,4 +177,56 @@ fn every_engine_capability_has_a_place_in_the_app() {
     for capability in Capability::ALL {
         assert!(!App::surface_for(capability).is_empty());
     }
+}
+
+#[test]
+fn questions_are_answered_in_the_app_before_the_plan_is_written() {
+    let dir = ralph_core::testkit::git_repo();
+    let runner = MockRunner::with_lines(["x"]).writing("clarify-questions", "- Which database?\n- Behind a flag?\n");
+    let mut app = interactive_app(&dir, runner.clone());
+    start(&mut app);
+    tick_until(&mut app, |app| matches!(app.waiting(), Some(Waiting::Answers { .. })));
+
+    assert_eq!(app.selected_status(), Some("waiting"));
+    assert_eq!(app.answers(), ["", ""]);
+    app.update(Message::AnswerChanged(0, "postgres".into()));
+    app.update(Message::AnswerChanged(1, "no".into()));
+    app.update(Message::AnswersSubmitted);
+    tick_until(&mut app, waiting_for_approval);
+
+    assert!(app.answers().is_empty());
+    assert!(runner.prompts().pop().unwrap().contains("postgres"));
+}
+
+#[test]
+fn a_plan_can_be_sent_back_and_then_approved_in_the_app() {
+    let dir = ralph_core::testkit::git_repo();
+    let runner = MockRunner::with_lines(["x"]).writing("plan", "1. add the thing\n");
+    let mut app = interactive_app(&dir, runner.clone());
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+    assert!(app.timeline().last().unwrap().contains("1. add the thing"));
+
+    app.update(Message::FeedbackChanged("smaller steps".into()));
+    app.update(Message::RevisePressed);
+    assert_eq!(app.feedback(), "");
+    tick_until(&mut app, waiting_for_approval);
+    assert!(runner.prompts().pop().unwrap().contains("smaller steps"));
+
+    app.update(Message::ApprovePressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    assert_eq!(app.waiting(), None);
+}
+
+#[test]
+fn requesting_changes_without_saying_what_keeps_the_run_waiting() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = interactive_app(&dir, MockRunner::with_lines(["x"]));
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+
+    app.update(Message::RevisePressed);
+
+    assert_eq!(app.error(), Some("say what should change"));
+    assert!(waiting_for_approval(&app));
 }

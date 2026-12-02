@@ -10,9 +10,10 @@ use ralph_core::command::Capability;
 use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::Engine;
 use ralph_core::id::RunId;
-use ralph_core::state::{RunSummary, Status};
+use ralph_core::state::{RunSummary, Status, Waiting};
 
 const WATCH_POLL: Duration = Duration::from_millis(100);
+const WAITING_EXIT: u8 = 2;
 
 #[derive(Parser)]
 #[command(
@@ -70,14 +71,29 @@ enum ProfileAction {
 #[derive(Subcommand)]
 enum RunAction {
     /// Start a run from a prompt
-    Start { prompt: String },
+    Start {
+        prompt: String,
+        /// Do not stop for questions or approvals
+        #[arg(long)]
+        auto: bool,
+    },
     /// Ask a run to stop
     Cancel { run: RunId },
+    /// Answer the questions a run is waiting on, one answer per question, in order
+    Answer {
+        run: RunId,
+        #[arg(required = true)]
+        answers: Vec<String>,
+    },
+    /// Approve what a run is waiting to have reviewed
+    Approve { run: RunId },
+    /// Send what a run is waiting to have reviewed back with feedback
+    Revise { run: RunId, feedback: String },
     /// List runs, newest first
     List,
     /// Show one run's state
     Show { run: RunId },
-    /// Stream a run's events until it finishes
+    /// Stream a run's events until it finishes (exit 0), fails (1) or waits for a reply (2)
     Watch { run: RunId },
 }
 
@@ -86,6 +102,9 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
     match capability {
         Capability::StartRun => ["run", "start"],
         Capability::CancelRun => ["run", "cancel"],
+        Capability::AnswerQuestions => ["run", "answer"],
+        Capability::Approve => ["run", "approve"],
+        Capability::Revise => ["run", "revise"],
         Capability::ListRuns => ["run", "list"],
         Capability::ShowRun => ["run", "show"],
         Capability::WatchRun => ["run", "watch"],
@@ -137,10 +156,29 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         }
     };
     match action {
-        RunAction::Start { prompt } => {
-            report(cli, &engine.dispatch(Command::StartRun { prompt: prompt.clone() })?)?;
+        RunAction::Start { prompt, auto } => {
+            let command = Command::StartRun {
+                prompt: prompt.clone(),
+                auto: *auto,
+            };
+            report(cli, &engine.dispatch(command)?)?;
         }
         RunAction::Cancel { run } => report(cli, &engine.dispatch(Command::CancelRun { run: run.clone() })?)?,
+        RunAction::Answer { run, answers } => {
+            let command = Command::AnswerQuestions {
+                run: run.clone(),
+                answers: answers.clone(),
+            };
+            report(cli, &engine.dispatch(command)?)?;
+        }
+        RunAction::Approve { run } => report(cli, &engine.dispatch(Command::Approve { run: run.clone() })?)?,
+        RunAction::Revise { run, feedback } => {
+            let command = Command::Revise {
+                run: run.clone(),
+                feedback: feedback.clone(),
+            };
+            report(cli, &engine.dispatch(command)?)?;
+        }
         RunAction::List => {
             let runs = engine.runs()?;
             if cli.json {
@@ -157,6 +195,9 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
                 println!("{}", summary_line(&run));
                 if let Some(error) = &run.state.error {
                     println!("error: {error}");
+                }
+                if let Some(waiting) = &run.state.waiting {
+                    println!("{}", waiting_text(&run.id, waiting));
                 }
             }
         }
@@ -182,6 +223,9 @@ fn report(cli: &Cli, outcome: &Outcome) -> Result<()> {
     match outcome {
         Outcome::RunStarted { run } => println!("started run {run}"),
         Outcome::CancelRequested { run } => println!("cancel requested for run {run}"),
+        Outcome::Answered { run } => println!("answers sent to run {run}"),
+        Outcome::Approved { run } => println!("approved; run {run} continues"),
+        Outcome::RevisionRequested { run } => println!("changes requested for run {run}"),
     }
     Ok(())
 }
@@ -190,7 +234,8 @@ fn watch(cli: &Cli, engine: &Engine, run: &RunId) -> Result<ExitCode> {
     let mut next_seq = 0;
     let mut stdout = std::io::stdout().lock();
     loop {
-        let status = engine.run(run)?.state.status;
+        let state = engine.run(run)?.state;
+        let status = state.status;
         for record in engine.events(run, next_seq)? {
             next_seq = record.seq + 1;
             if cli.json {
@@ -200,6 +245,12 @@ fn watch(cli: &Cli, engine: &Engine, run: &RunId) -> Result<ExitCode> {
             }
         }
         stdout.flush()?;
+        if status == Status::Waiting {
+            if let Some(waiting) = state.waiting.as_ref().filter(|_| !cli.json) {
+                writeln!(stdout, "{}", reply_hint(run, waiting))?;
+            }
+            return Ok(ExitCode::from(WAITING_EXIT));
+        }
         if status.is_terminal() {
             return Ok(if status == Status::Completed {
                 ExitCode::SUCCESS
@@ -208,6 +259,24 @@ fn watch(cli: &Cli, engine: &Engine, run: &RunId) -> Result<ExitCode> {
             });
         }
         std::thread::sleep(WATCH_POLL);
+    }
+}
+
+fn waiting_text(run: &RunId, waiting: &Waiting) -> String {
+    let what = match waiting {
+        Waiting::Answers { questions, .. } => {
+            let numbered: Vec<String> = questions.iter().enumerate().map(|(i, q)| format!("{}. {q}", i + 1)).collect();
+            format!("waiting for answers:\n{}", numbered.join("\n"))
+        }
+        Waiting::Approval { artifact, content, .. } => format!("waiting for approval of the {artifact}:\n{}", content.trim_end()),
+    };
+    format!("{what}\n{}", reply_hint(run, waiting))
+}
+
+fn reply_hint(run: &RunId, waiting: &Waiting) -> String {
+    match waiting {
+        Waiting::Answers { .. } => format!("reply with: ralph run answer {run} \"<answer 1>\" \"<answer 2>\" ..."),
+        Waiting::Approval { .. } => format!("reply with: ralph run approve {run}\n        or: ralph run revise {run} \"<what to change>\""),
     }
 }
 

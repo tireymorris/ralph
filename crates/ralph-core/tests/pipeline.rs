@@ -27,7 +27,13 @@ fn engine(repo: &Path, runner: &MockRunner) -> Engine {
 }
 
 fn run_to_end(engine: &Engine, prompt: &str) -> (RunId, RunState, Vec<Event>) {
-    let Outcome::RunStarted { run } = engine.dispatch(Command::StartRun { prompt: prompt.into() }).unwrap() else {
+    let Outcome::RunStarted { run } = engine
+        .dispatch(Command::StartRun {
+            prompt: prompt.into(),
+            auto: true,
+        })
+        .unwrap()
+    else {
         panic!()
     };
     let state = engine.wait_until_finished(&run, WAIT).unwrap();
@@ -49,16 +55,16 @@ fn phases_started(events: &[Event]) -> Vec<&str> {
 }
 
 #[test]
-fn without_config_a_run_implements_and_then_runs_the_repos_checks() {
+fn without_config_a_run_clarifies_plans_implements_and_runs_the_repos_checks() {
     let repo = git_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
 
     let phases: Vec<String> = engine.pipeline().unwrap().phases.iter().map(|p| p.name.clone()).collect();
     let (_, state, events) = run_to_end(&engine, "add a thing");
 
-    assert_eq!(phases, ["implement", "checks"]);
+    assert_eq!(phases, ["clarify", "plan", "implement", "checks"]);
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
-    assert_eq!(phases_started(&events), ["implement", "checks"]);
+    assert_eq!(phases_started(&events), ["clarify", "plan", "implement", "checks"]);
 }
 
 #[test]
@@ -73,7 +79,10 @@ fn the_agent_is_prompted_with_the_phases_fragment_including_repo_overrides() {
 
     run_to_end(&engine(repo.path(), &runner), "add a logout button");
 
-    assert_eq!(runner.prompts(), ["HOUSE RULES. Task: add a logout button. Phase: implement."]);
+    assert_eq!(
+        runner.prompts().pop().unwrap(),
+        "HOUSE RULES. Task: add a logout button. Phase: implement."
+    );
 }
 
 #[test]
@@ -179,7 +188,12 @@ fn a_broken_pipeline_is_rejected_before_any_run_is_created() {
         write(repo.path(), ".ralph/config.toml", config);
         let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
 
-        let err = engine.dispatch(Command::StartRun { prompt: "x".into() }).unwrap_err();
+        let err = engine
+            .dispatch(Command::StartRun {
+                prompt: "x".into(),
+                auto: true,
+            })
+            .unwrap_err();
 
         assert!(matches!(err, Error::Config { .. }), "{err}");
         assert!(err.to_string().contains(expected), "expected {expected:?} in {err}");
@@ -211,7 +225,13 @@ fn cancelling_during_a_gate_stops_the_running_check() {
         "[commands]\ntest = \"sleep 30\"\n\n[[pipeline]]\nname = \"checks\"\nkind = \"gate\"\ncommands = [\"test\"]\n",
     );
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
-    let Outcome::RunStarted { run } = engine.dispatch(Command::StartRun { prompt: "x".into() }).unwrap() else {
+    let Outcome::RunStarted { run } = engine
+        .dispatch(Command::StartRun {
+            prompt: "x".into(),
+            auto: true,
+        })
+        .unwrap()
+    else {
         panic!()
     };
     while !engine

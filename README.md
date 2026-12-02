@@ -20,7 +20,11 @@ Each run is a detached worker process that appends to `.ralph/state/runs/<id>/ev
 
 ```bash
 ralph run start "add a thing"   # start a run and print its id
-ralph run watch <id>            # stream events; exit 0 only if the run completed
+ralph run start --auto "..."    # same, without stopping for questions or approvals
+ralph run watch <id>            # stream events; exit 0 completed, 1 failed, 2 waiting for a reply
+ralph run answer <id> "a" "b"   # answer the run's questions, in order
+ralph run approve <id>          # approve the plan
+ralph run revise <id> "..."     # send the plan back with feedback
 ralph run list
 ralph run show <id>
 ralph run cancel <id>
@@ -37,13 +41,20 @@ Agent phases run Claude Code by default (`claude --print`, with permission promp
 
 ## How a run works
 
-Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touch your checkout or each other. Ralph then walks the pipeline. An `agent` phase renders a prompt fragment and hands it to the runner. A `gate` phase runs the repository's own commands in the worktree, and a failing command fails the run with its output.
+Each run gets its own git worktree and branch (`ralph/<id>`), so runs never touch your checkout or each other. Ralph then walks the pipeline:
+
+1. `clarify`: an agent reads the code and writes down questions only a person can answer. The run waits for the answers (it moves on by itself when there are none).
+2. `plan`: an agent writes a plan. The run waits until you approve it or send it back with feedback, as many times as you like.
+3. `implement`: an agent makes the change test-first, following the answers and the approved plan.
+4. `checks`: Ralph runs the repository's own format, lint and test commands in the worktree. A failing command fails the run with its output.
+
+`--auto` (or the checkbox in the app) skips the questions and approves the plan.
 
 State lives in `.ralph/state/` (runs, logs, worktrees), which Ralph excludes from git locally.
 
 ## Customizing
 
-Everything is optional; without config Ralph detects commands for Rust, Go, Ruby, Node and Python repos, picks up `CLAUDE.md` and `AGENTS.md`, and runs `implement` then `checks`.
+Everything is optional; without config Ralph detects commands for Rust, Go, Ruby, Node and Python repos, picks up `CLAUDE.md` and `AGENTS.md`, and runs the pipeline above.
 
 `.ralph/config.toml`, checked into the repository:
 
@@ -61,9 +72,21 @@ runner = "mine"                 # default: claude
 command = ["my-agent", "--yes"]
 
 [[pipeline]]                    # replace the default pipeline
+name = "clarify"
+kind = "ask"                    # an agent writes questions; the run waits for answers
+prompt = "clarify"              # a fragment name
+
+[[pipeline]]
+name = "plan"
+kind = "agent"
+prompt = "plan"
+produces = "plan"               # the agent must write this; later prompts can read it
+approve = true                  # wait for approval before going on
+
+[[pipeline]]
 name = "implement"
 kind = "agent"
-prompt = "implement"            # a fragment name
+prompt = "implement"
 
 [[pipeline]]
 name = "checks"
@@ -71,7 +94,16 @@ kind = "gate"
 commands = ["format", "lint", "typecheck", "test"]
 ```
 
-Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md` in a repository, or `~/.config/ralph/fragments/<name>.md` for yourself (`RALPH_CONFIG_DIR` moves that directory). A repository fragment beats a user fragment, which beats the built-in of the same name; new names add new fragments. Fragments can `{% include "other" %}` each other and use `{{ prompt }}`, `{{ phase }}` and `profile`.
+Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md` in a repository, or `~/.config/ralph/fragments/<name>.md` for yourself (`RALPH_CONFIG_DIR` moves that directory). A repository fragment beats a user fragment, which beats the built-in of the same name; new names add new fragments. Fragments can `{% include "other" %}` each other and use:
+
+| Variable | Holds |
+|----------|-------|
+| `prompt` | the task as typed |
+| `phase` | the name of the phase being run |
+| `profile` | the repository's commands and convention files |
+| `artifact_path` | where this phase must write what it `produces` (or its questions) |
+| `artifacts.<name>` | what earlier phases produced; an `ask` phase stores its questions and answers under its own name |
+| `feedback` | the reviewer's feedback when a plan is sent back |
 
 ## Development
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -52,6 +53,8 @@ pub struct MockRunner {
     delay: Duration,
     failure: Option<String>,
     touch: Option<String>,
+    artifacts: BTreeMap<String, String>,
+    skip_artifacts: bool,
     prompts: Arc<Mutex<Vec<String>>>,
 }
 
@@ -73,6 +76,16 @@ impl MockRunner {
         self
     }
 
+    pub fn writing(mut self, artifact: impl Into<String>, text: impl Into<String>) -> Self {
+        self.artifacts.insert(artifact.into(), text.into());
+        self
+    }
+
+    pub fn writing_nothing(mut self) -> Self {
+        self.skip_artifacts = true;
+        self
+    }
+
     pub fn prompts(&self) -> Vec<String> {
         self.prompts.lock().map(|prompts| prompts.clone()).unwrap_or_default()
     }
@@ -90,6 +103,11 @@ impl Runner for MockRunner {
         }
         if let Some(file) = &self.touch {
             std::fs::write(ctx.workdir.join(file), "touched\n").map_err(|err| RunnerError::Failed(err.to_string()))?;
+        }
+        if let Some(path) = ctx.artifact.filter(|_| !self.skip_artifacts) {
+            let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+            let text = self.artifacts.get(name).cloned().unwrap_or_else(|| format!("mock {name}\n"));
+            std::fs::write(path, text).map_err(|err| RunnerError::Failed(err.to_string()))?;
         }
         for line in &self.lines {
             if (ctx.cancelled)() {
@@ -264,5 +282,10 @@ pub fn resolve(name: Option<&str>, config: &RepoConfig) -> Result<Box<dyn Runner
 fn mock_from_env() -> MockRunner {
     let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default);
     let lines = number("RALPH_MOCK_LINES", 3);
-    MockRunner::with_lines((1..=lines).map(|n| format!("mock output {n}"))).delay(Duration::from_millis(number("RALPH_MOCK_DELAY_MS", 0)))
+    let runner = MockRunner::with_lines((1..=lines).map(|n| format!("mock output {n}")))
+        .delay(Duration::from_millis(number("RALPH_MOCK_DELAY_MS", 0)));
+    match std::env::var("RALPH_MOCK_QUESTIONS") {
+        Ok(questions) => runner.writing("clarify-questions", questions),
+        Err(_) => runner,
+    }
 }

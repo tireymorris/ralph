@@ -18,7 +18,13 @@ fn engine(dir: &tempfile::TempDir, runner: MockRunner) -> Engine {
 }
 
 fn start(engine: &Engine, prompt: &str) -> RunId {
-    match engine.dispatch(Command::StartRun { prompt: prompt.into() }).unwrap() {
+    match engine
+        .dispatch(Command::StartRun {
+            prompt: prompt.into(),
+            auto: true,
+        })
+        .unwrap()
+    {
         Outcome::RunStarted { run } => run,
         other => panic!("unexpected outcome {other:?}"),
     }
@@ -38,25 +44,18 @@ fn a_started_run_streams_runner_output_and_completes() {
 
     assert_eq!(state.status, Status::Completed);
     assert_eq!(state.prompt, "add a thing");
-    let lifecycle = |e: &Event| {
-        matches!(
-            e,
-            Event::RunCreated { .. } | Event::RunStarted | Event::Output { .. } | Event::RunCompleted
-        )
+    let events = events(&engine, &run);
+    let created = Event::RunCreated {
+        prompt: "add a thing".into(),
+        auto: true,
     };
-    let events: Vec<Event> = events(&engine, &run).into_iter().filter(lifecycle).collect();
-    assert_eq!(
-        events,
-        vec![
-            Event::RunCreated {
-                prompt: "add a thing".into()
-            },
-            Event::RunStarted,
-            Event::Output { text: "one".into() },
-            Event::Output { text: "two".into() },
-            Event::RunCompleted,
-        ]
-    );
+    assert_eq!(events[..2], [created, Event::RunStarted]);
+    assert_eq!(events.last(), Some(&Event::RunCompleted));
+    let output: Vec<&Event> = events
+        .iter()
+        .filter(|e| matches!(e, Event::Output { text } if text == "one" || text == "two"))
+        .collect();
+    assert_eq!(output.len(), 4, "the plan and the implementation each print their output");
 }
 
 #[test]
@@ -93,7 +92,12 @@ fn a_blank_prompt_is_rejected_and_creates_no_run() {
     let dir = ralph_core::testkit::git_repo();
     let engine = engine(&dir, MockRunner::with_lines(["x"]));
 
-    let err = engine.dispatch(Command::StartRun { prompt: "  ".into() }).unwrap_err();
+    let err = engine
+        .dispatch(Command::StartRun {
+            prompt: "  ".into(),
+            auto: true,
+        })
+        .unwrap_err();
 
     assert!(matches!(err, Error::EmptyPrompt));
     assert!(engine.runs().unwrap().is_empty());
@@ -151,7 +155,7 @@ fn event_records_have_a_stable_json_shape_for_agents() {
     let (index, record) = records
         .iter()
         .enumerate()
-        .find(|(_, r)| matches!(r.event, Event::Output { .. }))
+        .find(|(_, r)| matches!(&r.event, Event::Output { text } if text == "hi"))
         .unwrap();
     let json = serde_json::to_value(record).unwrap();
 

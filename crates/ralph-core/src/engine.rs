@@ -12,12 +12,13 @@ use crate::id::RunId;
 use crate::pipeline::Pipeline;
 use crate::profile::Profile;
 use crate::runner::Runner;
-use crate::state::{RunState, RunSummary};
+use crate::state::{RunState, RunSummary, Status, Waiting};
 use crate::store::RunStore;
 use crate::worker;
 use crate::workspace::{CONFIG_DIR_ENV, Workspace};
 
 const POLL: Duration = Duration::from_millis(20);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub trait Spawner: Send + Sync {
     fn spawn(&self, workspace: &Workspace, run: &RunId) -> std::result::Result<(), String>;
@@ -94,8 +95,35 @@ impl Engine {
 
     pub fn dispatch(&self, command: Command) -> Result<Outcome> {
         match command {
-            Command::StartRun { prompt } => self.start_run(prompt.trim()),
+            Command::StartRun { prompt, auto } => self.start_run(prompt.trim(), auto),
             Command::CancelRun { run } => self.cancel_run(run),
+            Command::AnswerQuestions { run, answers } => {
+                let state = self.store.state(&run)?;
+                match &state.waiting {
+                    Some(Waiting::Answers { questions, .. }) if questions.len() == answers.len() => {}
+                    Some(Waiting::Answers { questions, .. }) => {
+                        return Err(Error::AnswerCount {
+                            expected: questions.len(),
+                            given: answers.len(),
+                        });
+                    }
+                    _ => return Err(Error::NotWaiting { run, what: "answers" }),
+                }
+                self.reply(&run, &state, Control::Answer { answers })?;
+                Ok(Outcome::Answered { run })
+            }
+            Command::Approve { run } => {
+                self.reply_to_approval(&run, Control::Approve)?;
+                Ok(Outcome::Approved { run })
+            }
+            Command::Revise { run, feedback } => {
+                let feedback = feedback.trim().to_owned();
+                if feedback.is_empty() {
+                    return Err(Error::EmptyFeedback);
+                }
+                self.reply_to_approval(&run, Control::Revise { feedback })?;
+                Ok(Outcome::RevisionRequested { run })
+            }
         }
     }
 
@@ -127,10 +155,18 @@ impl Engine {
     }
 
     pub fn wait_until_finished(&self, run: &RunId, timeout: Duration) -> Result<RunState> {
+        self.wait_until(run, timeout, |state| state.status.is_terminal())
+    }
+
+    pub fn wait_until_settled(&self, run: &RunId, timeout: Duration) -> Result<RunState> {
+        self.wait_until(run, timeout, |state| state.status.is_terminal() || state.status == Status::Waiting)
+    }
+
+    fn wait_until(&self, run: &RunId, timeout: Duration, done: impl Fn(&RunState) -> bool) -> Result<RunState> {
         let deadline = Instant::now() + timeout;
         loop {
             let state = self.store.state(run)?;
-            if state.status.is_terminal() {
+            if done(&state) {
                 return Ok(state);
             }
             if Instant::now() >= deadline {
@@ -140,13 +176,31 @@ impl Engine {
         }
     }
 
-    fn start_run(&self, prompt: &str) -> Result<Outcome> {
+    fn reply_to_approval(&self, run: &RunId, control: Control) -> Result<()> {
+        let state = self.store.state(run)?;
+        if !matches!(state.waiting, Some(Waiting::Approval { .. })) {
+            return Err(Error::NotWaiting {
+                run: run.clone(),
+                what: "approval",
+            });
+        }
+        self.reply(run, &state, control)
+    }
+
+    fn reply(&self, run: &RunId, seen: &RunState, control: Control) -> Result<()> {
+        self.store.send_control(run, control)?;
+        self.wait_until(run, REPLY_TIMEOUT, |state| state.event_count > seen.event_count)
+            .map(drop)
+            .map_err(|_| Error::WorkerUnresponsive { run: run.clone() })
+    }
+
+    fn start_run(&self, prompt: &str, auto: bool) -> Result<Outcome> {
         if prompt.is_empty() {
             return Err(Error::EmptyPrompt);
         }
         git::ensure_ready(&self.workspace.repo)?;
         self.workspace.setup()?;
-        let run = self.store.create_run(prompt)?;
+        let run = self.store.create_run(prompt, auto)?;
         if let Err(reason) = self.spawner.spawn(&self.workspace, &run) {
             self.store.append(
                 &run,

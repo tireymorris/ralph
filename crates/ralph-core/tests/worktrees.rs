@@ -18,7 +18,13 @@ fn engine(repo: &std::path::Path, runner: MockRunner) -> Engine {
 }
 
 fn run_to_end(engine: &Engine, prompt: &str) -> (RunId, RunState) {
-    let Outcome::RunStarted { run } = engine.dispatch(Command::StartRun { prompt: prompt.into() }).unwrap() else {
+    let Outcome::RunStarted { run } = engine
+        .dispatch(Command::StartRun {
+            prompt: prompt.into(),
+            auto: true,
+        })
+        .unwrap()
+    else {
         panic!()
     };
     let state = engine.wait_until_finished(&run, WAIT).unwrap();
@@ -67,7 +73,12 @@ fn starting_outside_a_git_repository_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path(), MockRunner::with_lines(["x"]));
 
-    let err = engine.dispatch(Command::StartRun { prompt: "x".into() }).unwrap_err();
+    let err = engine
+        .dispatch(Command::StartRun {
+            prompt: "x".into(),
+            auto: true,
+        })
+        .unwrap_err();
 
     assert!(matches!(err, Error::NotAGitRepo { .. }), "{err}");
     assert!(engine.runs().unwrap().is_empty());
@@ -79,7 +90,12 @@ fn starting_in_a_repository_without_commits_is_rejected() {
     git(dir.path(), &["init", "-q", "-b", "main"]);
     let engine = engine(dir.path(), MockRunner::with_lines(["x"]));
 
-    let err = engine.dispatch(Command::StartRun { prompt: "x".into() }).unwrap_err();
+    let err = engine
+        .dispatch(Command::StartRun {
+            prompt: "x".into(),
+            auto: true,
+        })
+        .unwrap_err();
 
     assert!(matches!(err, Error::NoCommits { .. }), "{err}");
 }

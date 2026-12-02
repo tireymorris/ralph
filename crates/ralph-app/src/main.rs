@@ -1,10 +1,11 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use iced::widget::{Column, button, checkbox, column, container, row, scrollable, text, text_input};
 use iced::{Element, Fill};
 use ralph_app::app::{App, Message};
 use ralph_core::engine::Engine;
+use ralph_core::state::Waiting;
 
 const REFRESH: Duration = Duration::from_millis(300);
 
@@ -46,6 +47,9 @@ fn view(app: &App) -> Element<'_, Message> {
         button("Start run").on_press(Message::StartPressed).padding(10),
     ]
     .spacing(8);
+    let auto = checkbox(app.auto())
+        .label("Run without stopping for questions or approvals")
+        .on_toggle(Message::AutoToggled);
 
     let runs = app.run_rows().into_iter().fold(column![].spacing(4), |list, run| {
         let label = text(format!("{}  {}", run.status, run.prompt)).size(14);
@@ -92,10 +96,15 @@ fn view(app: &App) -> Element<'_, Message> {
             button("Cancel run").on_press_maybe(app.can_cancel().then_some(Message::CancelPressed)),
         ]
         .spacing(8);
-        column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()]
+        let pane = column![header, scrollable(timeline).width(Fill).height(Fill).anchor_bottom()];
+        match app.waiting() {
+            Some(Waiting::Answers { questions, .. }) => pane.push(question_form(questions, app.answers())),
+            Some(Waiting::Approval { artifact, .. }) => pane.push(review_form(artifact, app.feedback())),
+            None => pane,
+        }
     };
 
-    let mut page = column![text(app.repo_label()).size(12), composer].spacing(12);
+    let mut page = column![text(app.repo_label()).size(12), composer, auto].spacing(12);
     if let Some(error) = app.error() {
         page = page.push(text(error.to_owned()).style(text::danger));
     }
@@ -110,4 +119,38 @@ fn view(app: &App) -> Element<'_, Message> {
         .height(Fill),
     );
     container(page).padding(16).into()
+}
+
+fn question_form<'a>(questions: &'a [String], answers: &'a [String]) -> Column<'a, Message> {
+    let form = questions
+        .iter()
+        .zip(answers)
+        .enumerate()
+        .fold(column![].spacing(6), |form, (index, (question, answer))| {
+            form.push(text(format!("{}. {question}", index + 1)).size(14)).push(
+                text_input("Your answer", answer)
+                    .on_input(move |answer| Message::AnswerChanged(index, answer))
+                    .padding(8),
+            )
+        });
+    form.push(button("Send answers").on_press(Message::AnswersSubmitted).padding(8))
+}
+
+fn review_form<'a>(artifact: &'a str, feedback: &'a str) -> Column<'a, Message> {
+    column![
+        text(format!("Review the {artifact} above.")).size(14),
+        row![
+            button("Approve").on_press(Message::ApprovePressed).padding(8),
+            text_input("What should change?", feedback)
+                .on_input(Message::FeedbackChanged)
+                .on_submit(Message::RevisePressed)
+                .padding(8),
+            button("Request changes")
+                .style(button::secondary)
+                .on_press(Message::RevisePressed)
+                .padding(8),
+        ]
+        .spacing(8),
+    ]
+    .spacing(6)
 }

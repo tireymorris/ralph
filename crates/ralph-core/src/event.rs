@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum Event {
     RunCreated {
         prompt: String,
+        #[serde(default)]
+        auto: bool,
     },
     RunStarted,
     WorktreeCreated {
@@ -34,6 +36,27 @@ pub enum Event {
     Output {
         text: String,
     },
+    QuestionsAsked {
+        phase: String,
+        questions: Vec<String>,
+    },
+    QuestionsAnswered {
+        phase: String,
+        answers: Vec<String>,
+    },
+    ApprovalRequested {
+        phase: String,
+        artifact: String,
+        content: String,
+    },
+    Approved {
+        phase: String,
+        artifact: String,
+    },
+    RevisionRequested {
+        phase: String,
+        feedback: String,
+    },
     CancelRequested,
     RunCompleted,
     RunFailed {
@@ -51,16 +74,19 @@ pub struct Record {
     pub event: Event,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Control {
     Cancel,
+    Answer { answers: Vec<String> },
+    Approve,
+    Revise { feedback: String },
 }
 
 impl Event {
     pub fn describe(&self) -> String {
         match self {
-            Event::RunCreated { prompt } => format!("created: {prompt}"),
+            Event::RunCreated { prompt, .. } => format!("created: {prompt}"),
             Event::RunStarted => "started".into(),
             Event::WorktreeCreated { path, branch } => format!("worktree {} on branch {branch}", path.display()),
             Event::PhaseStarted { phase, kind } => format!("phase {phase} started ({kind})"),
@@ -69,6 +95,16 @@ impl Event {
             Event::CheckFinished { command, passed: true, .. } => format!("check {command} passed"),
             Event::CheckFinished { command, output, .. } => format!("check {command} failed\n{output}"),
             Event::Output { text } => text.clone(),
+            Event::QuestionsAsked { questions, .. } => {
+                let numbered: Vec<String> = questions.iter().enumerate().map(|(i, q)| format!("{}. {q}", i + 1)).collect();
+                format!("waiting for answers:\n{}", numbered.join("\n"))
+            }
+            Event::QuestionsAnswered { .. } => "answers received".into(),
+            Event::ApprovalRequested { artifact, content, .. } => {
+                format!("waiting for approval of the {artifact}:\n{}", content.trim_end())
+            }
+            Event::Approved { artifact, .. } => format!("{artifact} approved"),
+            Event::RevisionRequested { feedback, .. } => format!("changes requested: {feedback}"),
             Event::CancelRequested => "cancel requested".into(),
             Event::RunCompleted => "completed".into(),
             Event::RunFailed { error } => format!("failed: {error}"),
