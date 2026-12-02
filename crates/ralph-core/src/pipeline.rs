@@ -24,7 +24,7 @@ const DEFAULT_REMOTE: &str = "origin";
 pub const PULL_REQUEST: &str = "pull-request";
 pub const SLICES: &str = "slices";
 const PER_SLICE: [&str; 6] = ["tests", "red", "implement", "checks", "review", "recheck"];
-const DEFAULT_PUBLISH_COMMAND: [&str; 10] = [
+const DEFAULT_PUBLISH_COMMAND: [&str; 12] = [
     "gh",
     "pr",
     "create",
@@ -35,6 +35,8 @@ const DEFAULT_PUBLISH_COMMAND: [&str; 10] = [
     "{body_file}",
     "--head",
     "{branch}",
+    "--base",
+    "{base}",
 ];
 
 fn default_publish_command() -> Vec<String> {

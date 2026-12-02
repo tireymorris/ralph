@@ -211,7 +211,7 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
                 if let Some(error) = &run.state.error {
                     println!("error: {error}");
                 }
-                if let Some(url) = &run.state.pull_request {
+                for url in &run.state.pull_requests {
                     println!("pull request: {url}");
                 }
                 if let Some(waiting) = &run.state.waiting {
@@ -286,17 +286,18 @@ fn watch(cli: &Cli, engine: &Engine, run: &RunId) -> Result<ExitCode> {
 }
 
 fn slice_text(index: usize, state: &SliceState) -> String {
-    let SliceState { slice, status, branch } = state;
-    let tests: Vec<String> = slice.tests.iter().map(|test| format!("   - {test}")).collect();
+    let SliceState {
+        slice,
+        status,
+        branch,
+        pull_request,
+    } = state;
     let branch = branch.as_ref().map(|branch| format!(" on {branch}")).unwrap_or_default();
-    format!(
-        "{}. {} [{}{branch}]\n   {}\n{}",
-        index + 1,
-        slice.name,
-        status.label(),
-        slice.outcome,
-        tests.join("\n")
-    )
+    let mut lines = vec![format!("{}. {} [{}{branch}]", index + 1, slice.name, status.label())];
+    lines.extend(pull_request.as_ref().map(|url| format!("   {url}")));
+    lines.push(format!("   {}", slice.outcome));
+    lines.extend(slice.tests.iter().map(|test| format!("   - {test}")));
+    lines.join("\n")
 }
 
 fn waiting_text(run: &RunId, waiting: &Waiting) -> String {

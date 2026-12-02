@@ -57,7 +57,7 @@ Steps 4 to 9 run once for each slice. Every slice is built on its own branch, `r
 
 8. `review`: an agent reads the whole diff and lists what it would insist on changing. Another agent addresses the list, and the change is reviewed again, for up to two rounds.
 9. `recheck`: the checks run again if the review changed anything.
-10. `publish`: an agent writes the pull request title and description. The run waits until you approve them or send them back. On approval Ralph pushes the branch and opens a draft pull request with `gh`. This phase is skipped when the repository has no `origin` remote or the run made no commits.
+10. `publish`: an agent writes a pull request title and description for each slice. The run waits until you approve them all or send them back. On approval Ralph pushes every slice branch and opens one draft pull request per slice with `gh`, the first into the branch the run started from and each later one into the slice before it. This phase is skipped when the repository has no `origin` remote or the run made no commits.
 
 `--auto` (or the checkbox in the app) skips the questions and approves the design and the slices. It never approves publishing: nothing is pushed until you approve, unless the repository's config sets `approve = false` on the publish phase.
 
@@ -140,7 +140,7 @@ kind = "publish"
 prompt = "pr-description"       # first line is the title, the rest is the description
 approve = true                  # default; not skipped by --auto
 remote = "origin"
-command = ["gh", "pr", "create", "--draft", "--title", "{title}", "--body-file", "{body_file}", "--head", "{branch}"]
+command = ["gh", "pr", "create", "--draft", "--title", "{title}", "--body-file", "{body_file}", "--head", "{branch}", "--base", "{base}"]
 ```
 
 Prompt fragments are Jinja templates named by file: `.ralph/fragments/<name>.md` in a repository, or `~/.config/ralph/fragments/<name>.md` for yourself (`RALPH_CONFIG_DIR` moves that directory). A repository fragment beats a user fragment, which beats the built-in of the same name; new names add new fragments. Fragments can `{% include "other" %}` each other and use:

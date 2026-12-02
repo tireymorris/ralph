@@ -188,3 +188,106 @@ fn per_slice_phases_are_validated() {
     assert!(split.contains("must come one after another"), "{split}");
     assert!(wrong_kind.contains("cannot run once per slice"), "{wrong_kind}");
 }
+
+const STACK_PIPELINE: &str = r#"
+[[pipeline]]
+name = "slices"
+kind = "slices"
+prompt = "slices"
+
+[[pipeline]]
+name = "implement"
+kind = "agent"
+prompt = "implement"
+per_slice = true
+
+[[pipeline]]
+name = "publish"
+kind = "publish"
+prompt = "pr-description"
+command = ["sh", "-c", "echo \"$1 into $2: $3\"; echo \"https://example.test/$1\"", "pr", "{branch}", "{base}", "{title}"]
+"#;
+
+fn with_origin(repo: &Path) -> tempfile::TempDir {
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "--bare"]);
+    git(repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+    origin
+}
+
+#[test]
+fn a_stack_is_published_as_one_draft_per_slice_each_based_on_the_one_before_after_one_approval() {
+    let repo = git_repo();
+    let origin = with_origin(repo.path());
+    fs::create_dir_all(repo.path().join(".ralph")).unwrap();
+    fs::write(repo.path().join(".ralph/config.toml"), STACK_PIPELINE).unwrap();
+    let runner = runner()
+        .writing("pull-request-1", "Show the cart total\n\nShoppers see what they owe.\n")
+        .writing("pull-request-2", "Apply discount codes\n\nA code lowers the total.\n");
+    let engine = engine(repo.path(), &runner);
+    let run = start(&engine, false);
+    let (first, second) = (format!("ralph/{run}-1-show-the-total"), format!("ralph/{run}-2-apply-a-discount"));
+
+    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+    let Some(Waiting::Approval { content, .. }) = &state.waiting else {
+        panic!("{state:?}")
+    };
+    assert!(
+        content.contains(&format!("{first} into main")) && content.contains("Show the cart total"),
+        "{content}"
+    );
+    assert!(
+        content.contains(&format!("{second} into {first}")) && content.contains("A code lowers the total."),
+        "{content}"
+    );
+    assert_eq!(git(origin.path(), &["branch", "--list"]), "", "nothing is pushed before approval");
+
+    engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let links: Vec<Option<String>> = state.slices.iter().map(|slice| slice.pull_request.clone()).collect();
+    assert_eq!(
+        links,
+        [
+            Some(format!("https://example.test/{first}")),
+            Some(format!("https://example.test/{second}"))
+        ]
+    );
+    let pushed = git(origin.path(), &["branch", "--list"]);
+    assert!(pushed.contains(&first) && pushed.contains(&second), "{pushed}");
+    let log = fs::read_to_string(repo.path().join(format!(".ralph/state/runs/{run}/publish.log"))).unwrap();
+    assert!(log.contains(&format!("{first} into main: Show the cart total")), "{log}");
+    assert!(log.contains(&format!("{second} into {first}: Apply discount codes")), "{log}");
+}
+
+#[test]
+fn sending_the_pull_requests_back_rewrites_every_description_with_the_feedback() {
+    let repo = git_repo();
+    let _origin = with_origin(repo.path());
+    fs::create_dir_all(repo.path().join(".ralph")).unwrap();
+    fs::write(repo.path().join(".ralph/config.toml"), STACK_PIPELINE).unwrap();
+    let runner = runner();
+    let engine = engine(repo.path(), &runner);
+    let run = start(&engine, false);
+    engine.wait_until_settled(&run, WAIT).unwrap();
+    let before = runner.prompts().len();
+
+    let feedback = "say how each was tested".to_owned();
+    engine
+        .dispatch(Command::Revise {
+            run: run.clone(),
+            feedback,
+        })
+        .unwrap();
+    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+
+    assert!(matches!(state.waiting, Some(Waiting::Approval { .. })), "{state:?}");
+    let rewrites = &runner.prompts()[before..];
+    assert_eq!(rewrites.len(), 2);
+    assert!(rewrites.iter().all(|prompt| prompt.contains("say how each was tested")));
+    assert!(
+        rewrites[1].contains("mock pull-request-2"),
+        "each rewrite sees its own previous description"
+    );
+}

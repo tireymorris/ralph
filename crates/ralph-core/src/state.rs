@@ -69,6 +69,7 @@ pub struct SliceState {
     pub slice: Slice,
     pub status: SliceStatus,
     pub branch: Option<String>,
+    pub pull_request: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -84,7 +85,7 @@ pub struct RunState {
     pub worktree: Option<PathBuf>,
     pub branch: Option<String>,
     pub phase: Option<String>,
-    pub pull_request: Option<String>,
+    pub pull_requests: Vec<String>,
     pub slices: Vec<SliceState>,
     pub event_count: u64,
 }
@@ -107,7 +108,7 @@ impl RunState {
                         worktree: None,
                         branch: None,
                         phase: None,
-                        pull_request: None,
+                        pull_requests: Vec::new(),
                         slices: Vec::new(),
                         event_count: 1,
                     });
@@ -137,6 +138,7 @@ impl RunState {
                         slice: slice.clone(),
                         status: SliceStatus::Pending,
                         branch: None,
+                        pull_request: None,
                     })
                     .collect();
             }
@@ -151,7 +153,12 @@ impl RunState {
                     slice.status = SliceStatus::Built;
                 }
             }
-            Event::PullRequestOpened { url } => self.pull_request = Some(url.clone()),
+            Event::PullRequestOpened { url, slice } => {
+                self.pull_requests.push(url.clone());
+                if let Some(slice) = slice.and_then(|index| self.slice_mut(index)) {
+                    slice.pull_request = Some(url.clone());
+                }
+            }
             Event::PhaseStarted { phase, .. } => self.phase = Some(phase.clone()),
             Event::RunStarted => self.status = Status::Running,
             Event::WorktreeCreated { path, branch, .. } => {

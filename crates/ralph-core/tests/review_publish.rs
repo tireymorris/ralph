@@ -141,7 +141,7 @@ fn nothing_is_pushed_until_the_pull_request_is_approved() {
 
     let state = engine.wait_until_settled(&run, WAIT).unwrap();
     assert!(
-        matches!(&state.waiting, Some(Waiting::Approval { content, .. }) if content.starts_with("Add a thing")),
+        matches!(&state.waiting, Some(Waiting::Approval { content, .. }) if content.contains("into main\n\nAdd a thing")),
         "an auto run still waits before publishing: {state:?}"
     );
     assert_eq!(git(origin.path(), &["branch", "--list", &branch]), "");
@@ -150,7 +150,7 @@ fn nothing_is_pushed_until_the_pull_request_is_approved() {
     let state = engine.wait_until_finished(&run, WAIT).unwrap();
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
-    assert_eq!(state.pull_request.as_deref(), Some("https://example.test/pull/7"));
+    assert_eq!(state.pull_requests, ["https://example.test/pull/7"]);
     assert!(git(origin.path(), &["branch", "--list", &branch]).contains(&branch));
     let log = fs::read_to_string(repo.path().join(format!(".ralph/state/runs/{run}/publish.log"))).unwrap();
     assert!(log.contains(&format!("Add a thing on {branch}")), "{log}");

@@ -3,7 +3,7 @@ You are writing the pull request for the change made for the task below. Do not 
 {% include "task" %}
 ## What to do
 
-Read the whole change with `git diff {{ base }}...HEAD` and `git log {{ base }}..HEAD`.
+Describe only the changes between `{{ base }}` and `HEAD`: with stacked slices, each slice gets its own pull request. Read them with `git diff {{ base }}...HEAD` and `git log {{ base }}..HEAD`.
 
 Write the pull request to `{{ artifact_path }}`. The first line is the title: short, specific, and with no trailing period. Then a blank line, then the description.
 
@@ -17,5 +17,5 @@ Feedback: {{ feedback }}
 
 Previous description:
 
-{{ artifacts["pull-request"] }}
+{{ artifacts[artifact] }}
 {% endif %}

@@ -35,6 +35,10 @@ pub fn ensure_ready(repo: &Path) -> Result<()> {
     exclude_state(repo)
 }
 
+pub fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
+}
+
 pub fn head(dir: &Path) -> Result<String> {
     git(dir, &["rev-parse", "HEAD"])
 }

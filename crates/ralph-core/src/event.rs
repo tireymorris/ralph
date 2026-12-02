@@ -60,6 +60,8 @@ pub enum Event {
     },
     PullRequestOpened {
         url: String,
+        #[serde(default)]
+        slice: Option<u32>,
     },
     RecoveryStarted {
         phase: String,
@@ -154,7 +156,8 @@ impl Event {
             Event::SlicesPlanned { slices, .. } => format!("planned {} slices:\n{}", slices.len(), slice::describe(slices)),
             Event::SliceStarted { index, name, branch } => format!("slice {index} started: {name} (branch {branch})"),
             Event::SliceCompleted { index } => format!("slice {index} completed"),
-            Event::PullRequestOpened { url } => format!("pull request opened: {url}"),
+            Event::PullRequestOpened { url, slice: Some(slice) } => format!("pull request for slice {slice} opened: {url}"),
+            Event::PullRequestOpened { url, slice: None } => format!("pull request opened: {url}"),
             Event::RecoveryStarted {
                 command,
                 attempt,

@@ -73,6 +73,7 @@ struct Failure {
     message: String,
 }
 
+#[derive(Clone, Copy)]
 struct Brief<'a> {
     prompt: &'a str,
     profile: &'a Profile,
@@ -102,6 +103,7 @@ impl Brief<'_> {
             "base": self.base,
             "branch": self.branch,
             "artifact_path": artifact_path,
+            "artifact": artifact_path.and_then(Path::file_stem).and_then(|stem| stem.to_str()),
             "artifacts": artifacts,
             "feedback": feedback,
             "slice": self.turn.map(|turn| json!({
@@ -130,7 +132,24 @@ struct Session {
     branch: String,
     artifacts: Artifacts,
     slices: Vec<Slice>,
+    stack: Vec<Built>,
+    start_branch: Option<String>,
     changed: bool,
+}
+
+struct Built {
+    index: u32,
+    slice: Slice,
+    branch: String,
+    base: String,
+}
+
+struct Target<'a> {
+    turn: Option<SliceTurn<'a>>,
+    artifact: String,
+    branch: &'a str,
+    into: &'a str,
+    base: &'a str,
 }
 
 impl Worker<'_> {
@@ -164,6 +183,8 @@ impl Worker<'_> {
             branch,
             artifacts: Artifacts::new(),
             slices: Vec::new(),
+            stack: Vec::new(),
+            start_branch: git::current_branch(&self.workspace.repo),
             changed: false,
         };
         let mut rest = pipeline.phases.as_slice();
@@ -235,6 +256,12 @@ impl Worker<'_> {
                     }
                 }
             }
+            session.stack.push(Built {
+                index,
+                slice: slice.clone(),
+                branch: session.branch.clone(),
+                base: turn.base,
+            });
             self.emit(Event::SliceCompleted { index })?;
         }
         Ok(())
@@ -277,7 +304,9 @@ impl Worker<'_> {
             PhaseKind::Slices { prompt: fragment, approve } => {
                 session.slices = self.slices_phase(&brief, fragment, *approve && !auto, artifacts)?;
             }
-            PhaseKind::Publish(publish) => self.publish_phase(&brief, publish, artifacts)?,
+            PhaseKind::Publish(publish) => {
+                self.publish_phase(&brief, publish, &session.stack, session.start_branch.as_deref(), artifacts)?
+            }
             PhaseKind::Ask { .. } if auto => self.note("skipped: this run does not stop for questions")?,
             PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, artifacts)?,
             PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
@@ -522,8 +551,15 @@ impl Worker<'_> {
         self.note("review rounds used up; the last fixes were not reviewed again")
     }
 
-    fn publish_phase(&self, brief: &Brief<'_>, publish: &Publish, artifacts: &mut Artifacts) -> std::result::Result<(), Stop> {
-        let remote = &publish.remote;
+    fn publish_phase(
+        &self,
+        brief: &Brief<'_>,
+        publish: &Publish,
+        stack: &[Built],
+        start_branch: Option<&str>,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        let (phase, remote) = (brief.phase, &publish.remote);
         if !git::has_remote(brief.workdir, remote) {
             return self.note(&format!("skipped: this repository has no remote named {remote}"));
         }
@@ -531,48 +567,131 @@ impl Worker<'_> {
             return self.note("skipped: there are no commits to publish");
         }
         let Some((program, args)) = publish.command.split_first() else {
-            return Err(Stop::Failed(format!("{}: `command` is empty", brief.phase)));
+            return Err(Stop::Failed(format!("{phase}: `command` is empty")));
         };
-        if publish.approve {
-            self.note(&format!("approving will push {} to {remote} and run {program}", brief.branch))?;
-        }
-        self.agent_phase(brief, &publish.prompt, Some(PULL_REQUEST), &[], publish.approve, artifacts)?;
-
-        let description = artifacts.get(PULL_REQUEST).map(String::as_str).unwrap_or_default().trim();
-        let (title, body) = description.split_once('\n').unwrap_or((description, ""));
-        let title = title.trim_start_matches('#').trim();
-        if title.is_empty() {
-            return Err(Stop::Failed(format!("{}: the pull request description has no title", brief.phase)));
-        }
-        let body_file = self.artifact_file("pull-request-body");
-        std::fs::write(&body_file, format!("{}\n", body.trim()))?;
-
-        git::push(brief.workdir, remote, brief.branch)?;
-        self.note(&format!("pushed {} to {remote}", brief.branch))?;
-        let fill = |arg: &String| {
-            arg.replace("{title}", title)
-                .replace("{body_file}", &body_file.to_string_lossy())
-                .replace("{branch}", brief.branch)
-        };
-        let ran = Command::new(program)
-            .args(args.iter().map(fill))
-            .current_dir(brief.workdir)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| Stop::Failed(format!("{}: could not start {program}: {error}", brief.phase)))?;
-        let output = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-        std::fs::write(self.store.artifact_path(self.id, "publish.log"), &output)?;
-        if !ran.status.success() {
-            let output = process::tail(&output, OUTPUT_TAIL_LINES);
+        let Some(start_branch) = start_branch else {
             return Err(Stop::Failed(format!(
-                "{}: {program} failed ({})\n{output}",
-                brief.phase, ran.status
+                "{phase}: the run did not start from a branch, so there is nothing to base the pull request on"
             )));
+        };
+
+        let total = stack.len();
+        let whole = [Target {
+            turn: None,
+            artifact: PULL_REQUEST.to_owned(),
+            branch: brief.branch,
+            into: start_branch,
+            base: brief.run_base,
+        }];
+        let stacked: Vec<Target<'_>> = stack
+            .iter()
+            .enumerate()
+            .map(|(position, built)| Target {
+                turn: Some(SliceTurn {
+                    index: built.index,
+                    total,
+                    slice: &built.slice,
+                    base: built.base.clone(),
+                    feedback: None,
+                }),
+                artifact: format!("{PULL_REQUEST}-{}", built.index),
+                branch: &built.branch,
+                into: position.checked_sub(1).map_or(start_branch, |before| &stack[before].branch),
+                base: &built.base,
+            })
+            .collect();
+        let targets: &[Target<'_>] = if stack.is_empty() { &whole } else { &stacked };
+
+        let mut feedback: Option<String> = None;
+        let drafts = loop {
+            let mut drafts = Vec::with_capacity(targets.len());
+            for target in targets {
+                let brief = Brief {
+                    base: target.base,
+                    branch: target.branch,
+                    turn: target.turn.as_ref(),
+                    ..*brief
+                };
+                let written = self.produce(&brief, &publish.prompt, Some(&target.artifact), feedback.as_deref(), artifacts)?;
+                let written = written.unwrap_or_default();
+                artifacts.insert(target.artifact.clone(), written.clone());
+                let (title, body) = written.trim().split_once('\n').unwrap_or((written.trim(), ""));
+                let title = title.trim_start_matches('#').trim().to_owned();
+                if title.is_empty() {
+                    return Err(Stop::Failed(format!("{phase}: the description for {} has no title", target.branch)));
+                }
+                drafts.push((title, body.trim().to_owned()));
+            }
+            if !publish.approve {
+                break drafts;
+            }
+            let listed: Vec<String> = targets
+                .iter()
+                .zip(&drafts)
+                .map(|(target, (title, body))| format!("{} into {}\n\n{title}\n\n{body}", target.branch, target.into))
+                .collect();
+            self.note(&format!(
+                "approving will push {} to {remote} and run {program}",
+                plural(targets.len(), "branch", "branches")
+            ))?;
+            let mark = self.store.controls(self.id)?.len();
+            self.emit(Event::ApprovalRequested {
+                phase: phase.to_owned(),
+                artifact: PULL_REQUEST.to_owned(),
+                content: listed.join("\n\n---\n\n"),
+            })?;
+            match self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? {
+                Control::Revise { feedback: text } => {
+                    self.emit(Event::RevisionRequested {
+                        phase: phase.to_owned(),
+                        feedback: text.clone(),
+                    })?;
+                    feedback = Some(text);
+                }
+                _ => {
+                    self.emit(Event::Approved {
+                        phase: phase.to_owned(),
+                        artifact: PULL_REQUEST.to_owned(),
+                    })?;
+                    break drafts;
+                }
+            }
+        };
+
+        let mut log = String::new();
+        for (target, (title, body)) in targets.iter().zip(&drafts) {
+            let body_file = self.artifact_file(&format!("{}-body", target.artifact));
+            std::fs::write(&body_file, format!("{body}\n"))?;
+            git::push(brief.workdir, remote, target.branch)?;
+            self.note(&format!("pushed {} to {remote}", target.branch))?;
+            let fill = |arg: &String| {
+                arg.replace("{title}", title)
+                    .replace("{body_file}", &body_file.to_string_lossy())
+                    .replace("{branch}", target.branch)
+                    .replace("{base}", target.into)
+            };
+            let ran = Command::new(program)
+                .args(args.iter().map(fill))
+                .current_dir(brief.workdir)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|error| Stop::Failed(format!("{phase}: could not start {program}: {error}")))?;
+            let output = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+            log.push_str(&output);
+            std::fs::write(self.store.artifact_path(self.id, "publish.log"), &log)?;
+            if !ran.status.success() {
+                let output = process::tail(&output, OUTPUT_TAIL_LINES);
+                return Err(Stop::Failed(format!("{phase}: {program} failed ({})\n{output}", ran.status)));
+            }
+            match output.lines().rev().map(str::trim).find(|line| line.contains("://")) {
+                Some(url) => self.emit(Event::PullRequestOpened {
+                    url: url.to_owned(),
+                    slice: target.turn.as_ref().map(|turn| turn.index),
+                })?,
+                None => self.note("the pull request command printed no link")?,
+            }
         }
-        match output.lines().rev().map(str::trim).find(|line| line.contains("://")) {
-            Some(url) => Ok(self.emit(Event::PullRequestOpened { url: url.to_owned() })?),
-            None => self.note("the pull request command printed no link"),
-        }
+        Ok(())
     }
 
     fn gate_phase(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<(), Stop> {
@@ -664,6 +783,14 @@ impl Worker<'_> {
             let _ = self.emit(Event::CancelRequested);
         }
         self.cancel_seen.get()
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
     }
 }
 
