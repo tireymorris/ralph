@@ -1,0 +1,286 @@
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config;
+use crate::error::{Error, Result};
+
+const DEFAULT_WAIT_SECS: u64 = 10;
+const ACTIONS: &str = "visit, click, fill, wait_for, snapshot, run";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Flow {
+    pub name: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Step {
+    Visit { path: String },
+    Click { target: String },
+    Fill { target: String, value: String },
+    WaitFor { target: String, timeout_secs: u64 },
+    Snapshot { name: String, selector: Option<String> },
+    Run { command: String, snapshot: Option<String> },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFlow {
+    #[serde(default)]
+    step: Vec<RawStep>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawStep {
+    visit: Option<String>,
+    click: Option<String>,
+    fill: Option<String>,
+    value: Option<String>,
+    wait_for: Option<String>,
+    timeout_secs: Option<u64>,
+    snapshot: Option<String>,
+    selector: Option<String>,
+    run: Option<String>,
+}
+
+pub trait Page {
+    fn visit(&mut self, url: &str) -> std::result::Result<(), String>;
+    fn click(&mut self, target: &str) -> std::result::Result<(), String>;
+    fn fill(&mut self, target: &str, value: &str) -> std::result::Result<(), String>;
+    fn wait_for(&mut self, target: &str, timeout: Duration) -> std::result::Result<(), String>;
+    fn text(&mut self, selector: Option<&str>) -> std::result::Result<String, String>;
+}
+
+pub trait Browser {
+    fn open(&self) -> std::result::Result<Box<dyn Page>, String>;
+}
+
+pub struct Target<'a> {
+    pub url: Option<&'a str>,
+    pub dir: &'a Path,
+    pub vars: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepFailure {
+    pub step: usize,
+    pub description: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replay {
+    pub flow: String,
+    pub snapshots: Vec<Snapshot>,
+    pub failure: Option<StepFailure>,
+}
+
+pub fn flows_dir(repo: &Path) -> PathBuf {
+    config::config_dir(repo).join("flows")
+}
+
+pub fn load_all(repo: &Path) -> Result<Vec<Flow>> {
+    let dir = flows_dir(repo);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(Error::io(&dir)(error)),
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect();
+    paths.retain(|path| path.extension().is_some_and(|extension| extension == "toml"));
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            let text = fs::read_to_string(&path).map_err(Error::io(&path))?;
+            parse(&name, &text).map_err(|message| Error::Config { path, message })
+        })
+        .collect()
+}
+
+pub fn parse(name: &str, text: &str) -> std::result::Result<Flow, String> {
+    let raw: RawFlow = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+    if raw.step.is_empty() {
+        return Err("a flow has no steps; add at least one [[step]]".into());
+    }
+    let steps = raw
+        .step
+        .into_iter()
+        .enumerate()
+        .map(|(index, step)| step.resolve().map_err(|message| format!("step {}: {message}", index + 1)))
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(Flow {
+        name: name.to_owned(),
+        steps,
+    })
+}
+
+impl RawStep {
+    fn resolve(self) -> std::result::Result<Step, String> {
+        let actions = [&self.visit, &self.click, &self.fill, &self.wait_for, &self.run];
+        let chosen = actions.into_iter().flatten().count() + usize::from(self.snapshot.is_some() && self.run.is_none());
+        if chosen != 1 {
+            return Err(format!("give exactly one of {ACTIONS}"));
+        }
+        let extras = |allowed: &[&str]| {
+            let given = [
+                ("value", self.value.is_some()),
+                ("timeout_secs", self.timeout_secs.is_some()),
+                ("selector", self.selector.is_some()),
+            ];
+            match given.into_iter().find(|(name, set)| *set && !allowed.contains(name)) {
+                Some((name, _)) => Err(format!("{name} does not apply to this step")),
+                None => Ok(()),
+            }
+        };
+        if let Some(path) = self.visit.clone() {
+            extras(&[])?;
+            return Ok(Step::Visit { path });
+        }
+        if let Some(target) = self.click.clone() {
+            extras(&[])?;
+            return Ok(Step::Click { target });
+        }
+        if let Some(target) = self.fill.clone() {
+            extras(&["value"])?;
+            let value = self.value.ok_or("fill needs a value")?;
+            return Ok(Step::Fill { target, value });
+        }
+        if let Some(target) = self.wait_for.clone() {
+            extras(&["timeout_secs"])?;
+            let timeout_secs = self.timeout_secs.unwrap_or(DEFAULT_WAIT_SECS);
+            return Ok(Step::WaitFor { target, timeout_secs });
+        }
+        if let Some(command) = self.run.clone() {
+            extras(&[])?;
+            return Ok(Step::Run {
+                command,
+                snapshot: self.snapshot,
+            });
+        }
+        extras(&["selector"])?;
+        let name = self.snapshot.ok_or_else(|| format!("give exactly one of {ACTIONS}"))?;
+        Ok(Step::Snapshot {
+            name,
+            selector: self.selector,
+        })
+    }
+}
+
+impl Flow {
+    pub fn describe(&self) -> Vec<String> {
+        self.steps.iter().map(Step::describe).collect()
+    }
+
+    pub fn summary(&self) -> String {
+        let steps = self.steps.len();
+        format!("{} ({steps} {})", self.name, if steps == 1 { "step" } else { "steps" })
+    }
+}
+
+impl Step {
+    pub fn describe(&self) -> String {
+        match self {
+            Step::Visit { path } => format!("visit {path}"),
+            Step::Click { target } => format!("click {target:?}"),
+            Step::Fill { target, value } => format!("fill {target:?} with {value:?}"),
+            Step::WaitFor { target, timeout_secs } => format!("wait for {target:?} ({timeout_secs}s)"),
+            Step::Snapshot { name, selector: None } => format!("snapshot {name}"),
+            Step::Snapshot {
+                name,
+                selector: Some(selector),
+            } => format!("snapshot {name} of {selector:?}"),
+            Step::Run { command, snapshot: None } => format!("run {command}"),
+            Step::Run {
+                command,
+                snapshot: Some(name),
+            } => format!("run {command}, snapshot {name}"),
+        }
+    }
+}
+
+pub fn replay(flow: &Flow, target: &Target<'_>, browser: &dyn Browser) -> Replay {
+    let mut page: Option<Box<dyn Page>> = None;
+    let mut snapshots = Vec::new();
+    let failure = flow.steps.iter().enumerate().find_map(|(index, step)| {
+        let outcome = match step {
+            Step::Run { command, snapshot } => run(command, target).map(|output| snapshot.clone().map(|name| (name, output))),
+            _ => on_page(step, target, browser, &mut page),
+        };
+        match outcome {
+            Ok(snapshot) => {
+                snapshots.extend(snapshot.map(|(name, text)| Snapshot { name, text }));
+                None
+            }
+            Err(message) => Some(StepFailure {
+                step: index + 1,
+                description: step.describe(),
+                message,
+            }),
+        }
+    });
+    Replay {
+        flow: flow.name.clone(),
+        snapshots,
+        failure,
+    }
+}
+
+type Captured = Option<(String, String)>;
+
+fn on_page(
+    step: &Step,
+    target: &Target<'_>,
+    browser: &dyn Browser,
+    page: &mut Option<Box<dyn Page>>,
+) -> std::result::Result<Captured, String> {
+    let url = target
+        .url
+        .ok_or("this flow opens a page, so the repository's config needs an [env] section with a url")?;
+    let page = match page {
+        Some(page) => page,
+        None => page.insert(browser.open()?),
+    };
+    match step {
+        Step::Visit { path } => page.visit(&format!("{}{path}", url.trim_end_matches('/'))).map(|()| None),
+        Step::Click { target } => page.click(target).map(|()| None),
+        Step::Fill { target, value } => page.fill(target, value).map(|()| None),
+        Step::WaitFor { target, timeout_secs } => page.wait_for(target, Duration::from_secs(*timeout_secs)).map(|()| None),
+        Step::Snapshot { name, selector } => page.text(selector.as_deref()).map(|text| Some((name.clone(), text))),
+        Step::Run { .. } => Ok(None),
+    }
+}
+
+fn run(command: &str, target: &Target<'_>) -> std::result::Result<String, String> {
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(target.dir)
+        .envs(target.vars.iter().map(|(name, value)| (name.as_str(), value.as_str())))
+        .output()
+        .map_err(|error| format!("could not run {command:?}: {error}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.success() {
+        Ok(text)
+    } else {
+        Err(format!("{} ({})", text.trim_end(), output.status))
+    }
+}

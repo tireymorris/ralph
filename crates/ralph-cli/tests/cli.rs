@@ -186,6 +186,30 @@ fn the_environment_is_shown_as_json_and_as_text() {
     assert!(String::from_utf8_lossy(&text.stdout).contains("url: http://localhost:{port}"));
 }
 
+#[test]
+fn flows_are_listed_with_their_steps() {
+    let repo = ralph_core::testkit::git_repo();
+    let none = ralph(repo.path(), &[], &["flow", "list"]);
+    assert!(String::from_utf8_lossy(&none.stdout).contains("no flows"));
+    std::fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
+    std::fs::write(
+        repo.path().join(".ralph/flows/about.toml"),
+        "[[step]]\nvisit = \"/about\"\n\n[[step]]\nsnapshot = \"page\"\n",
+    )
+    .unwrap();
+
+    let listed = json(&ralph(repo.path(), &[], &["--json", "flow", "list"]));
+    assert_eq!(listed[0]["name"], "about");
+    assert_eq!(listed[0]["steps"][0]["action"], "visit");
+
+    let text = ralph(repo.path(), &[], &["flow", "list"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text.contains("about") && text.contains("  1. visit /about") && text.contains("  2. snapshot page"),
+        "{text}"
+    );
+}
+
 fn watch(repo: &Path, run: &str) -> (Option<i32>, Value) {
     let watched = ralph(repo, &[], &["--json", "run", "watch", run]);
     (watched.status.code(), json_lines(&watched).pop().unwrap())

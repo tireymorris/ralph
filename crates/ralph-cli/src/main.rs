@@ -10,6 +10,7 @@ use ralph_core::command::Capability;
 use ralph_core::command::{Command, Outcome};
 use ralph_core::config::EnvConfig;
 use ralph_core::engine::Engine;
+use ralph_core::flow::Flow;
 use ralph_core::id::RunId;
 use ralph_core::state::{RunSummary, SliceState, Status, Waiting};
 
@@ -50,6 +51,15 @@ enum Area {
     /// Inspect the environment Ralph starts to exercise a change
     #[command(subcommand)]
     Env(EnvAction),
+    /// Inspect the user flows Ralph replays to check a change
+    #[command(subcommand)]
+    Flow(FlowAction),
+}
+
+#[derive(Subcommand)]
+enum FlowAction {
+    /// List the flows in .ralph/flows with their steps
+    List,
 }
 
 #[derive(Subcommand)]
@@ -136,7 +146,17 @@ fn cli_path(capability: Capability) -> [&'static str; 2] {
         Capability::ShowFragment => ["fragment", "show"],
         Capability::ShowPipeline => ["pipeline", "show"],
         Capability::ShowEnvironment => ["env", "show"],
+        Capability::ListFlows => ["flow", "list"],
     }
+}
+
+fn flow_lines(flow: &Flow) -> Vec<String> {
+    let steps = flow
+        .describe()
+        .into_iter()
+        .enumerate()
+        .map(|(index, step)| format!("  {}. {step}", index + 1));
+    std::iter::once(flow.summary()).chain(steps).collect()
 }
 
 fn main() -> ExitCode {
@@ -176,6 +196,15 @@ fn execute(cli: &Cli) -> Result<ExitCode> {
         Area::Pipeline(PipelineAction::Show) => {
             let pipeline = engine.pipeline()?;
             print(cli, &pipeline, pipeline.describe())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Area::Flow(FlowAction::List) => {
+            let flows = engine.flows()?;
+            let mut lines: Vec<String> = flows.iter().flat_map(flow_lines).collect();
+            if lines.is_empty() {
+                lines.push("no flows in .ralph/flows".to_owned());
+            }
+            print(cli, &flows, lines)?;
             return Ok(ExitCode::SUCCESS);
         }
         Area::Env(EnvAction::Show) => {

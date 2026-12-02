@@ -7,6 +7,7 @@ use crate::command::{Command, Outcome};
 use crate::config::{EnvConfig, RepoConfig};
 use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
+use crate::flow::{self, Flow};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
@@ -138,6 +139,10 @@ impl Engine {
 
     pub fn pipeline(&self) -> Result<Pipeline> {
         Ok(self.workspace.setup()?.pipeline)
+    }
+
+    pub fn flows(&self) -> Result<Vec<Flow>> {
+        flow::load_all(&self.workspace.repo)
     }
 
     pub fn environment(&self) -> Result<Option<EnvConfig>> {

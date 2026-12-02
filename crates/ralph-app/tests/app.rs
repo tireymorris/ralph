@@ -185,6 +185,17 @@ fn the_environment_is_shown_when_the_repository_configures_one() {
 }
 
 #[test]
+fn the_repositorys_flows_are_listed() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph/flows")).unwrap();
+    std::fs::write(dir.path().join(".ralph/flows/about.toml"), "[[step]]\nvisit = \"/about\"\n").unwrap();
+
+    let app = app(&dir, MockRunner::with_lines(["x"]));
+
+    assert_eq!(app.flow_lines(), ["about (1 step)"]);
+}
+
+#[test]
 fn every_engine_capability_has_a_place_in_the_app() {
     for capability in Capability::ALL {
         assert!(!App::surface_for(capability).is_empty());

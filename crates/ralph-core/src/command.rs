@@ -28,10 +28,11 @@ pub enum Capability {
     ShowFragment,
     ShowPipeline,
     ShowEnvironment,
+    ListFlows,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 15] = [
+    pub const ALL: [Capability; 16] = [
         Capability::StartRun,
         Capability::CancelRun,
         Capability::AnswerQuestions,
@@ -47,6 +48,7 @@ impl Capability {
         Capability::ShowFragment,
         Capability::ShowPipeline,
         Capability::ShowEnvironment,
+        Capability::ListFlows,
     ];
 }
 

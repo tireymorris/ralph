@@ -45,6 +45,7 @@ pub struct App {
     profile_lines: Vec<String>,
     pipeline_lines: Vec<String>,
     environment_lines: Vec<String>,
+    flow_lines: Vec<String>,
     fragment_rows: Vec<(String, &'static str)>,
     viewed_fragment: Option<(String, String)>,
 }
@@ -66,6 +67,7 @@ impl App {
             profile_lines: Vec::new(),
             pipeline_lines: Vec::new(),
             environment_lines: Vec::new(),
+            flow_lines: Vec::new(),
             fragment_rows: Vec::new(),
             viewed_fragment: None,
         };
@@ -93,6 +95,7 @@ impl App {
             Capability::ShowFragment => "fragment viewer",
             Capability::ShowPipeline => "pipeline panel",
             Capability::ShowEnvironment => "environment panel",
+            Capability::ListFlows => "flow list",
         }
     }
 
@@ -199,6 +202,10 @@ impl App {
         &self.environment_lines
     }
 
+    pub fn flow_lines(&self) -> &[String] {
+        &self.flow_lines
+    }
+
     pub fn fragment_rows(&self) -> &[(String, &'static str)] {
         &self.fragment_rows
     }
@@ -281,6 +288,10 @@ impl App {
         };
         self.environment_lines = match self.engine.environment() {
             Ok(environment) => environment.map(|environment| environment.describe()).unwrap_or_default(),
+            Err(error) => vec![error.to_string()],
+        };
+        self.flow_lines = match self.engine.flows() {
+            Ok(flows) => flows.iter().map(|flow| flow.summary()).collect(),
             Err(error) => vec![error.to_string()],
         };
         if let Ok(fragments) = self.engine.fragments() {
