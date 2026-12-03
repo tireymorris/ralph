@@ -10,7 +10,7 @@ use ralph_app::view::{WINDOW, theme, view};
 use ralph_core::engine::Engine;
 
 const PASSES: usize = 6;
-const USAGE: &str = "usage: drive REPO PICTURE.png (look | instructions | settings | expand [N] | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | note TEXT | follow TEXT | stop)";
+const USAGE: &str = "usage: drive REPO PICTURE.png (look | instructions | settings | expand [N] | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | note TEXT | follow TEXT | stop | discard)";
 
 fn shoot(app: &App, path: &PathBuf) {
     let _ = std::fs::remove_file(path);
@@ -39,6 +39,9 @@ fn main() {
     };
     let said = args.collect::<Vec<String>>().join(" ");
     let mut app = App::new(Engine::open(std::path::absolute(repo).unwrap()));
+    if let Some(run) = std::env::var("DRIVE_RUN").ok().and_then(|run| run.parse().ok()) {
+        app.update(Message::RunSelected(run));
+    }
     let before = app.waiting().cloned();
     let mut waits = true;
     match action.as_str() {
@@ -94,6 +97,11 @@ fn main() {
             app.update(Message::Tick);
         }
         "stop" => app.update(Message::CancelPressed),
+        "discard" => {
+            app.update(Message::DiscardPressed);
+            app.update(Message::DiscardConfirmed);
+            waits = false;
+        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
