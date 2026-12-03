@@ -61,8 +61,63 @@ fn a_go_repo_and_a_ruby_repo_are_detected() {
     write(ruby.path(), "spec/x_spec.rb", "");
     write(ruby.path(), ".rubocop.yml", "");
     let profile = Profile::load(ruby.path()).unwrap();
-    assert_eq!(command(&profile, "test").0, "bundle exec rspec");
+    assert_eq!(profile.tests[0].run, "bundle exec rspec {files}");
+    assert!(!profile.commands.contains_key("test"), "the whole suite is not a check");
     assert_eq!(command(&profile, "lint").0, "bundle exec rubocop");
+}
+
+#[test]
+fn a_repo_that_tests_with_vitest_gets_a_runner_that_also_finds_related_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "package.json",
+        r#"{"scripts": {"test": "vitest"}, "devDependencies": {"vitest": "1"}}"#,
+    );
+    write(dir.path(), "yarn.lock", "");
+
+    let profile = Profile::load(dir.path()).unwrap();
+
+    let runner = &profile.tests[0];
+    assert_eq!((runner.name.as_str(), runner.run.as_str()), ("vitest", "yarn vitest run {files}"));
+    assert_eq!(
+        runner.related.as_ref().unwrap().run,
+        "yarn vitest related --run --passWithNoTests {files}"
+    );
+}
+
+#[test]
+fn a_test_command_in_the_config_is_used_as_it_is_and_runners_in_the_config_replace_detected_ones() {
+    let whole = tempfile::tempdir().unwrap();
+    write(whole.path(), "Gemfile", "");
+    write(whole.path(), "spec/x_spec.rb", "");
+    write(whole.path(), ".ralph/config.toml", "[commands]\ntest = \"bin/test\"\n");
+    let profile = Profile::load(whole.path()).unwrap();
+    assert_eq!(command(&profile, "test"), ("bin/test", Source::Config));
+    assert!(profile.tests.is_empty());
+
+    let own = tempfile::tempdir().unwrap();
+    write(own.path(), "Gemfile", "");
+    write(own.path(), "spec/x_spec.rb", "");
+    let config = "[[tests]]\nname = \"minitest\"\nfiles = [\"test/**/*_test.rb\"]\nrun = \"bin/rails test {files}\"\n";
+    write(own.path(), ".ralph/config.toml", config);
+    let profile = Profile::load(own.path()).unwrap();
+    assert_eq!(profile.tests.len(), 1);
+    assert_eq!(profile.tests[0].name, "minitest");
+}
+
+#[test]
+fn a_runner_that_cannot_be_given_files_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        ".ralph/config.toml",
+        "[[tests]]\nname = \"all\"\nfiles = [\"spec/**\"]\nrun = \"rspec\"\n",
+    );
+
+    let error = Profile::load(dir.path()).unwrap_err();
+
+    assert!(error.to_string().contains("`run` must contain {files}"), "{error}");
 }
 
 #[test]

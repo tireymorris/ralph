@@ -10,7 +10,7 @@ use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::id::RunId;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{Status, Waiting};
-use ralph_core::testkit::git_repo;
+use ralph_core::testkit::{git, git_repo};
 
 const WAIT: Duration = Duration::from_secs(20);
 const WORKING: &str = "up = \"true\"\nseed = \"touch seeded\"\n";
@@ -175,4 +175,66 @@ fn a_check_that_fails_on_a_fresh_worktree_is_sent_back() {
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     let again = &runner.prompts()[1];
     assert!(again.contains("The test check") && again.contains("no such suite"), "{again}");
+}
+
+const RUNNER: &str = "up = \"true\"\n\n[[tests]]\nname = \"shell\"\nfiles = [\"tests/*.sh\"]\nrun = \"sh {files}\"\n";
+
+fn with_test(repo: &Path, body: &str) {
+    fs::create_dir_all(repo.join("tests")).unwrap();
+    fs::write(repo.join("tests/cart.sh"), body).unwrap();
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-q", "-m", "add a test"]);
+}
+
+#[test]
+fn setting_up_tries_each_test_runner_on_one_test_file_and_saves_it() {
+    let repo = git_repo();
+    with_test(repo.path(), "true\n");
+    fs::create_dir_all(repo.path().join(".ralph")).unwrap();
+    fs::write(
+        repo.path().join(".ralph/config.toml"),
+        "[commands]\ntest = \"false\"\nlint = \"true\"\n",
+    )
+    .unwrap();
+    let runner = MockRunner::with_lines(["x"]).writing("environment", RUNNER);
+    let engine = engine(repo.path(), &runner);
+
+    let run = set_up(&engine, false);
+    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+
+    let Some(Waiting::Approval { content, .. }) = &state.waiting else {
+        panic!("{state:?}")
+    };
+    assert!(content.contains("- shell: `sh {files}` (ran tests/cart.sh)"), "{content}");
+
+    engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let saved = config(repo.path());
+    assert!(
+        saved.contains("[[tests]]\nname = \"shell\"") && saved.contains("run = \"sh {files}\""),
+        "{saved}"
+    );
+    assert!(saved.contains("lint = \"true\"") && !saved.contains("test = \"false\""), "{saved}");
+}
+
+#[test]
+fn a_test_runner_that_cannot_run_one_test_file_is_sent_back() {
+    let repo = git_repo();
+    with_test(repo.path(), "echo cart is broken; exit 1\n");
+    let runner = MockRunner::with_lines(["x"]).writing_in_turn("environment", [RUNNER, "up = \"true\"\n\n[commands]\ntest = \"true\"\n"]);
+    let engine = engine(repo.path(), &runner);
+
+    let run = set_up(&engine, true);
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let again = &runner.prompts()[1];
+    assert!(
+        again.contains("The test runner shell") && again.contains("cart is broken"),
+        "{again}"
+    );
+    let saved = config(repo.path());
+    assert!(saved.contains("test = \"true\"") && !saved.contains("[[tests]]"), "{saved}");
 }

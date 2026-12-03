@@ -41,7 +41,13 @@ url = "http://localhost:{port}"            # where a browser reaches it; Ralph r
 ready_timeout_secs = 120                   # optional: how long starting may take
 
 [commands]                                 # optional: only the checks that need changing
-test = "bin/test-changed"
+lint = "bin/lint --quiet"
+
+[[tests]]                                  # optional: one for each test runner Ralph got wrong or missed
+name = "rspec"
+files = ["spec/**/*_spec.rb"]              # which files are its tests
+run = "bundle exec rspec {files}"          # runs the test files Ralph puts in place of {files}
+pairs = [{ source = "app/{path}.rb", test = "spec/{path}_spec.rb" }]
 ```
 
 Every command runs with `sh -c` in the worktree. `up`, `ready`, `seed` and `down` see `RALPH_PORT`, a free port chosen by Ralph, and `RALPH_URL`. Use `$RALPH_PORT` instead of a fixed port wherever the application lets you. For a tool with no server, write only `up = "true"`.
@@ -50,7 +56,27 @@ A worktree is used for more than starting the application: agents run the tests 
 
 ## The checks
 
-Ralph runs the `format`, `lint` and `test` commands listed above after every step of a change, and they must pass, so each has to finish in a few minutes on this machine. Try them in the prepared worktree. If one works and is quick, leave it out of `[commands]`. If one cannot work as it is, or the whole test suite takes longer than a few minutes, write a replacement under `[commands]` that covers what the change touched: commands see `RALPH_BASE`, the commit the change started from, so a script can run the tests for the files changed since then. With nothing changed it should pass quickly. Ralph tries every command you write on the fresh worktree and sends it back if it fails.
+Ralph runs the `format` and `lint` commands listed above after every step of a change, and they must pass, so each has to finish in a few minutes on this machine. Try them in the prepared worktree. Leave out of `[commands]` the ones that work, and write a replacement for one that cannot work as it is. Commands see `RALPH_BASE`, the commit the change started from.
+
+Tests are different. Ralph never runs the whole suite; that is left to CI. After each step it runs the test files the change wrote and the ones for the code it touched, and it picks them itself. All it needs from this repository is how to run test files it names, once for each test runner:
+{% if profile.tests is defined and profile.tests %}
+{% for runner in profile.tests %}
+- {{ runner.name }}: `{{ runner.run }}`, for files matching {{ runner.files|join(", ") }}
+{%- endfor %}
+
+Ralph detected these. Try each on one existing test file in the prepared worktree. Leave out the ones that work as they are.
+{% else %}
+
+Ralph detected none here.
+{% endif %}
+Write a `[[tests]]` entry for a runner that is missing, or to replace a detected one of the same name that is wrong here: it needs a wrapper, an environment variable or a generated file first, say, or the tests live somewhere else. When you write any, write every runner the repository uses, because yours replace the detected ones.
+
+- `files`: globs, from the top of the repository, for the files that are this runner's tests.
+- `run`: the command, with `{files}` where the test files go. It must work for one file and for many.
+- `pairs`: optional. Where the test for a source file lives, with `{path}` for the part the two share. Ralph runs the paired test of each source file a change touches, when there is one.
+- `related`: optional, for a runner that can find the tests for source files itself, as in `related = { sources = ["src/**/*.ts"], run = "npx vitest related --run --passWithNoTests {files}" }`. It must pass when it finds none.
+
+Ralph tries each runner on one existing test file in the fresh worktree and sends it back if that fails. Only if this repository's tests cannot be run a file at a time, write a `test` command under `[commands]` instead; Ralph then runs that and picks nothing itself.
 
 If starting takes more than a line, put scripts in `.ralph/bin/` in this worktree and call them by that path, as in `up = "sh .ralph/bin/up.sh"`. Ralph copies `.ralph/bin/` into every worktree it starts the application in, so a script must find everything from the worktree it runs in and must not point back at this worktree or at the user's checkout, except to reuse what is expensive to rebuild, such as installed dependencies. Later changes extend these scripts, so keep them plain.
 
@@ -62,7 +88,7 @@ Then add one or two starter flows for the most important things a person does wi
 
 {% include "flows" %}
 
-Do not commit anything. When you stop, Ralph prepares the worktree and starts the environment exactly as you wrote it, replays the flows, tries the checks, stops it and cleans up. If that fails, you will be sent what went wrong.
+Do not commit anything. When you stop, Ralph prepares the worktree and starts the environment exactly as you wrote it, replays the flows, tries the checks and the test runners, stops it and cleans up. If that fails, you will be sent what went wrong.
 {% if feedback %}
 
 ## What went wrong last time

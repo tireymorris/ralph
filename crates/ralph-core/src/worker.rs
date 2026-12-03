@@ -25,6 +25,7 @@ use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
 use crate::state::{Demo, SliceStatus};
 use crate::store::{self, RunStore};
+use crate::testing::{self, TestRunner};
 use crate::tour;
 use crate::video;
 use crate::workspace::{Setup, Workspace};
@@ -45,6 +46,12 @@ const TOUR: &str = "tour";
 const PLAN_REVIEW: &str = "plan-review";
 const FIX_FLOW: &str = "fix-flow";
 const BASE_VAR: &str = "RALPH_BASE";
+const TEST: &str = "test";
+const TESTS: &str = "tests";
+const CI: &str = "ci";
+const FIX_CI: &str = "fix-ci";
+const CI_FIX_COMMIT: &str = "fix what ci found";
+const RUNNER_TRIES: usize = 3;
 const FIX_ENVIRONMENT: &str = "fix-environment";
 const ENVIRONMENT_REPAIRS: usize = 2;
 const SCRIPTS_PATH: &str = ".ralph/bin";
@@ -204,6 +211,20 @@ struct Checks<'a> {
     environment: Option<&'a EnvConfig>,
     normaliser: &'a Normaliser,
     wait: bool,
+}
+
+struct Written {
+    environment: EnvConfig,
+    commands: BTreeMap<String, String>,
+    tests: Vec<TestRunner>,
+}
+
+struct Working {
+    environment: EnvConfig,
+    flows: Vec<Flow>,
+    commands: BTreeMap<String, String>,
+    tests: Vec<TestRunner>,
+    tried: Vec<(TestRunner, String)>,
 }
 
 struct Replayed {
@@ -384,11 +405,6 @@ impl Worker<'_> {
         self.note(&format!("kept {} in your checkout for the next change", names.join(", ")))
     }
 
-    fn written_commands(&self, written: &Path) -> BTreeMap<String, String> {
-        let text = std::fs::read_to_string(written).unwrap_or_default();
-        written_setup(&text).map(|(_, commands)| commands).unwrap_or_default()
-    }
-
     fn changed_flows(&self, brief: &Brief<'_>) -> std::result::Result<Vec<PathBuf>, Stop> {
         let mut changed = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?;
         let unseen = differing_flows(&self.workspace.repo, brief.workdir);
@@ -408,7 +424,7 @@ impl Worker<'_> {
             .and_then(|environment| toml::to_string(environment).ok());
         let mut feedback: Option<String> = None;
         let mut tries = 0;
-        let (environment, flows) = loop {
+        let working = loop {
             let context = json!({
                 "profile": session.profile,
                 "hint": hint,
@@ -417,7 +433,7 @@ impl Worker<'_> {
                 "feedback": feedback,
             });
             self.run_agent(&session.fragments.render(SETUP, &context)?, &session.workdir, Some(&path))?;
-            let (environment, flows) = match self.try_environment(session, &path)? {
+            let working = match self.try_environment(session, &path)? {
                 Ok(working) => working,
                 Err(problem) if tries == SETUP_ATTEMPTS => {
                     return Err(Stop::Failed(format!("{SETUP}: the environment still does not work\n{problem}")));
@@ -430,25 +446,38 @@ impl Worker<'_> {
                 }
             };
             if session.auto {
-                break (environment, flows);
+                break working;
             }
             let mut content = vec!["Ralph started your app like this, and it worked:".to_owned(), String::new()];
-            content.extend(environment.describe().into_iter().map(|line| match line.split_once(": ") {
+            content.extend(working.environment.describe().into_iter().map(|line| match line.split_once(": ") {
                 Some((name, value)) => format!("- {name}: `{value}`"),
                 None => format!("- {line}"),
             }));
-            let commands = self.written_commands(&path);
-            if !commands.is_empty() {
+            if !working.commands.is_empty() {
                 content.extend([
                     String::new(),
                     "Checks every change has to pass, which pass now:".to_owned(),
                     String::new(),
                 ]);
-                content.extend(commands.iter().map(|(name, command)| format!("- {name}: `{command}`")));
+                content.extend(working.commands.iter().map(|(name, command)| format!("- {name}: `{command}`")));
             }
-            if !flows.is_empty() {
+            if !working.tried.is_empty() {
+                content.extend([
+                    String::new(),
+                    "Tests. Ralph runs the ones a change wrote and the ones for the code it touched, never the whole suite. Each ran one test file here:"
+                        .to_owned(),
+                    String::new(),
+                ]);
+                content.extend(
+                    working
+                        .tried
+                        .iter()
+                        .map(|(runner, file)| format!("- {}: `{}` (ran {file})", runner.name, runner.run)),
+                );
+            }
+            if !working.flows.is_empty() {
                 content.extend([String::new(), "Starter flows, which all passed:".to_owned(), String::new()]);
-                content.extend(flows.iter().map(|flow| format!("- {}", flow.summary())));
+                content.extend(working.flows.iter().map(|flow| format!("- {}", flow.summary())));
             }
             content.extend([
                 String::new(),
@@ -474,10 +503,17 @@ impl Worker<'_> {
                         phase: SETUP.to_owned(),
                         artifact: ENVIRONMENT.to_owned(),
                     })?;
-                    break (environment, flows);
+                    break working;
                 }
             }
         };
+        let Working {
+            environment,
+            flows,
+            commands: written,
+            tests,
+            ..
+        } = working;
 
         let repo = &self.workspace.repo;
         let config_path = config::config_path(repo);
@@ -490,13 +526,23 @@ impl Worker<'_> {
         let mut commands = toml::from_str::<RepoConfig>(&existing)
             .map(|config| config.commands)
             .unwrap_or_default();
-        let written = self.written_commands(&path);
-        let merged = if written.is_empty() {
-            merged
+        let chosen = !tests.is_empty() || written.contains_key(TEST);
+        commands.extend(written);
+        if !tests.is_empty() {
+            commands.remove(TEST);
+        }
+        let merged = if commands.is_empty() {
+            without_tables(&merged, "commands")
         } else {
-            commands.extend(written);
             let body = toml::to_string(&commands).map_err(|error| Stop::Failed(error.to_string()))?;
             with_section(&merged, "commands", &body)
+        };
+        let merged = if chosen { without_tables(&merged, TESTS) } else { merged };
+        let merged = if tests.is_empty() {
+            merged
+        } else {
+            let body = toml::to_string(&BTreeMap::from([(TESTS, &tests)])).map_err(|error| Stop::Failed(error.to_string()))?;
+            format!("{}\n\n{}\n", merged.trim_end(), body.trim_end())
         };
         if let Err(error) = toml::from_str::<RepoConfig>(&merged) {
             return Err(Stop::Failed(format!(
@@ -520,15 +566,15 @@ impl Worker<'_> {
         Ok(self.emit(Event::PhaseCompleted { phase: SETUP.to_owned() })?)
     }
 
-    fn try_environment(
-        &self,
-        session: &Session,
-        written: &Path,
-    ) -> std::result::Result<std::result::Result<(EnvConfig, Vec<Flow>), String>, Stop> {
+    fn try_environment(&self, session: &Session, written: &Path) -> std::result::Result<std::result::Result<Working, String>, Stop> {
         let Ok(text) = std::fs::read_to_string(written) else {
             return Ok(Err(format!("Nothing was written to {}.", written.display())));
         };
-        let (environment, commands) = match written_setup(&text) {
+        let Written {
+            environment,
+            commands,
+            tests,
+        } = match written_setup(&text) {
             Ok(written) => written,
             Err(problem) => return Ok(Err(format!("What you wrote is not a valid environment: {problem}"))),
         };
@@ -565,24 +611,22 @@ impl Worker<'_> {
                 break;
             }
             self.note(&format!("trying the {name} check: {command}"))?;
-            let tried = Command::new("sh")
-                .arg("-c")
-                .arg(command)
-                .current_dir(&session.workdir)
-                .env(BASE_VAR, &session.base)
-                .stdin(Stdio::null())
-                .output()?;
-            if !tried.status.success() {
-                let said = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&tried.stdout),
-                    String::from_utf8_lossy(&tried.stderr)
-                );
-                let said = process::tail(&said, OUTPUT_TAIL_LINES);
+            if let Err(said) = try_command(command, &session.workdir, &session.base)? {
                 replayed = Err(Stop::Failed(format!(
-                    "The {name} check, `{command}`, fails on a fresh worktree with nothing changed ({}):\n{said}",
-                    tried.status
+                    "The {name} check, `{command}`, fails on a fresh worktree with nothing changed {said}"
                 )));
+            }
+        }
+        let runners = if !tests.is_empty() || commands.contains_key(TEST) {
+            &tests
+        } else {
+            &session.profile.tests
+        };
+        let mut tried = Vec::new();
+        if replayed.is_ok() {
+            match self.try_runners(runners, !tests.is_empty(), session)? {
+                Ok(ran) => tried = ran,
+                Err(problem) => replayed = Err(Stop::Failed(problem)),
             }
         }
         if let Some(cleanup) = &environment.cleanup {
@@ -596,7 +640,60 @@ impl Worker<'_> {
             Err(Stop::Failed(problem)) => Some(problem),
             Err(stop) => return Err(stop),
         };
-        Ok(failed.map_or(Ok((environment, flows)), Err))
+        let working = Working {
+            environment,
+            flows,
+            commands,
+            tests,
+            tried,
+        };
+        Ok(failed.map_or(Ok(working), Err))
+    }
+
+    fn try_runners(
+        &self,
+        runners: &[TestRunner],
+        written: bool,
+        session: &Session,
+    ) -> std::result::Result<std::result::Result<Vec<(TestRunner, String)>, String>, Stop> {
+        let dir = &session.workdir;
+        let size = |file: &PathBuf| std::fs::metadata(dir.join(file)).map_or(0, |found| found.len());
+        let tracked = git::tracked_files(dir)?;
+        let mut ran = Vec::new();
+        for runner in runners {
+            let mut tests: Vec<&PathBuf> = tracked.iter().filter(|file| runner.is_test(file) && size(file) > 0).collect();
+            tests.sort_by_key(|file| size(file));
+            if tests.is_empty() && written {
+                return Ok(Err(format!(
+                    "The test runner {}: no file in this repository matches its `files` ({}).",
+                    runner.name,
+                    runner.files.join(", ")
+                )));
+            }
+            let mut failed = None;
+            for test in tests.into_iter().take(RUNNER_TRIES) {
+                let test = test.to_string_lossy().into_owned();
+                let command = runner.command(std::slice::from_ref(&test));
+                self.note(&format!("trying {} on one test file: {command}", runner.name))?;
+                match try_command(&command, dir, &session.base)? {
+                    Ok(()) => {
+                        failed = None;
+                        ran.push((runner.clone(), test));
+                        break;
+                    }
+                    Err(said) => failed = Some(format!("`{command}` fails on a fresh worktree with nothing changed {said}")),
+                }
+            }
+            if let Some(failed) = failed {
+                let advice = if written {
+                    ""
+                } else {
+                    "\n\nRalph detected this runner itself. Write a `[[tests]]` entry for it that works here."
+                };
+                return Ok(Err(format!("The test runner {}: {failed}{advice}", runner.name)));
+            }
+        }
+        Ok(Ok(ran))
     }
 
     fn saved_artifacts(&self) -> Artifacts {
@@ -1047,7 +1144,8 @@ impl Worker<'_> {
 
         if stack.is_empty() && published {
             git::push(brief.workdir, remote, brief.branch)?;
-            return self.note(&format!("pushed {} to {remote}; its pull request is already open", brief.branch));
+            self.note(&format!("pushed {} to {remote}; its pull request is already open", brief.branch))?;
+            return self.watch_ci(brief, publish, stack, &[brief.branch], artifacts);
         }
         if !stack.is_empty() && stack.iter().all(|built| built.published) {
             return self.note("skipped: every slice already has a pull request");
@@ -1174,7 +1272,80 @@ impl Worker<'_> {
                 None => self.note("the pull request command printed no link")?,
             }
         }
-        Ok(())
+        let pushed: Vec<&str> = targets.iter().map(|target| target.branch).collect();
+        self.watch_ci(brief, publish, stack, &pushed, artifacts)
+    }
+
+    fn watch_ci(
+        &self,
+        brief: &Brief<'_>,
+        publish: &PublishConfig,
+        stack: &[Built],
+        pushed: &[&str],
+        artifacts: &Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        let Some(watch) = &publish.watch else {
+            return Ok(());
+        };
+        let dir = brief.workdir;
+        let home = git::current_branch(dir);
+        let waiting = Gate {
+            commands: &[CI],
+            expect: Expect::Pass,
+            fix: FIX_CI,
+            when_changed: false,
+        };
+        let local = PHASES.iter().find_map(|phase| match phase.kind {
+            PhaseKind::Gate(gate) if gate.expect == Expect::Pass => Some(gate),
+            _ => None,
+        });
+        let mut fixing: Option<(&str, String)> = None;
+        let watched = self.until_passing(brief, FIX_CI, artifacts, || {
+            if let Some((branch, before)) = fixing.take() {
+                git::commit_everything(dir, CI_FIX_COMMIT)?;
+                if git::tip(dir, branch)? == before {
+                    return Err(Stop::Failed(format!(
+                        "{}: CI failed on {branch} and nothing was changed to fix it",
+                        brief.phase
+                    )));
+                }
+                let position = stack.iter().position(|built| built.branch == branch);
+                let fixed = Brief {
+                    base: position.map_or(brief.base, |position| &stack[position].base),
+                    branch,
+                    ..*brief
+                };
+                if let Some(failure) = local.map(|gate| self.run_checks(&fixed, &gate)).transpose()?.flatten() {
+                    fixing = Some((branch, before));
+                    return Ok(Some(failure));
+                }
+                git::push(dir, &publish.remote, branch)?;
+                self.note(&format!("pushed the fix to {branch}"))?;
+                let later = position.map_or(&[][..], |position| &stack[position..]);
+                for pair in later.windows(2) {
+                    git::switch(dir, &pair[1].branch)?;
+                    git::merge(dir, &pair[0].branch)?;
+                    git::push(dir, &publish.remote, &pair[1].branch)?;
+                    self.note(&format!("carried the fix up to {}", pair[1].branch))?;
+                }
+                if let Some(home) = &home {
+                    git::switch(dir, home)?;
+                }
+            }
+            for branch in pushed {
+                self.note(&format!("waiting for CI on {branch}"))?;
+                if let Some(failure) = self.run_check(brief, &waiting, CI, &watch.replace("{branch}", branch))? {
+                    git::switch(dir, branch)?;
+                    fixing = Some((branch, git::tip(dir, branch)?));
+                    return Ok(Some(failure));
+                }
+            }
+            Ok(None)
+        });
+        if let Some(home) = &home {
+            let _ = git::switch(dir, home);
+        }
+        watched
     }
 
     fn demo_section(&self, demos: &[Demo], upload: Option<&[String]>, workdir: &Path) -> std::result::Result<Option<String>, Stop> {
@@ -1747,60 +1918,101 @@ impl Worker<'_> {
     }
 
     fn run_checks(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {
-        let phase = brief.phase;
         for name in gate.commands {
-            let Some(command) = brief.profile.commands.get(*name) else {
-                continue;
+            let failure = if *name == TEST && !brief.profile.tests.is_empty() {
+                self.run_tests(brief, gate)?
+            } else if let Some(command) = brief.profile.commands.get(*name) {
+                self.run_check(brief, gate, name, &command.run)?
+            } else {
+                None
             };
-            self.emit(Event::CheckStarted {
-                phase: phase.to_owned(),
-                command: (*name).to_owned(),
-                run: command.run.clone(),
-            })?;
-            let log = self.store.artifact_path(self.id, &format!("check-{phase}-{name}.log"));
-            let output = File::create(&log)?;
-            let mut shell = Command::new("sh");
-            shell
-                .arg("-c")
-                .arg(&command.run)
-                .current_dir(brief.workdir)
-                .env(BASE_VAR, brief.base);
-            shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
-            process::in_own_group(&mut shell);
-            let mut child = shell.spawn()?;
-            let status = loop {
-                if let Some(status) = child.try_wait()? {
-                    break status;
-                }
-                if self.cancelled() {
-                    process::stop_group(&mut child);
-                    return Err(Stop::Cancelled);
-                }
-                std::thread::sleep(CHECK_POLL);
-            };
-            let output = process::tail(&std::fs::read_to_string(&log).unwrap_or_default(), OUTPUT_TAIL_LINES);
-            let passed = status.success();
-            self.emit(Event::CheckFinished {
-                phase: phase.to_owned(),
-                command: (*name).to_owned(),
-                passed,
-                expect: gate.expect,
-                output: output.clone(),
-            })?;
-            if passed != (gate.expect == Expect::Pass) {
-                let message = match gate.expect {
-                    Expect::Pass => format!("{phase}: {name} failed ({status})\n{output}"),
-                    Expect::Fail => format!("{phase}: {name} passed but was expected to fail before the change is made\n{output}"),
-                };
-                return Ok(Some(Failure {
-                    command: (*name).to_owned(),
-                    run: command.run.clone(),
-                    output,
-                    message,
-                }));
+            if failure.is_some() {
+                return Ok(failure);
             }
         }
         Ok(None)
+    }
+
+    fn run_tests(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {
+        let exists = |file: &Path| brief.workdir.join(file).is_file();
+        let runners = &brief.profile.tests;
+        let selected = match gate.expect {
+            Expect::Fail => testing::written(runners, &git::changed_files(brief.workdir, brief.base, ".")?, &exists),
+            Expect::Pass => testing::affected(runners, &git::changed_files(brief.workdir, brief.run_base, ".")?, &exists),
+        };
+        if selected.is_empty() {
+            return match gate.expect {
+                Expect::Pass => {
+                    self.note("no tests ran: nothing this change touched has a test Ralph could find")?;
+                    Ok(None)
+                }
+                Expect::Fail => {
+                    let output = "No test file was added or changed, so nothing fails before the change is made.".to_owned();
+                    Ok(Some(Failure {
+                        command: TEST.to_owned(),
+                        run: String::new(),
+                        message: format!("{}: {output}", brief.phase),
+                        output,
+                    }))
+                }
+            };
+        }
+        for tests in &selected {
+            self.note(&format!("testing with {}", tests.describe()))?;
+            let failure = self.run_check(brief, gate, TEST, &tests.command)?;
+            if failure.is_some() {
+                return Ok(failure);
+            }
+        }
+        Ok(None)
+    }
+
+    fn run_check(&self, brief: &Brief<'_>, gate: &Gate, name: &str, run: &str) -> std::result::Result<Option<Failure>, Stop> {
+        let phase = brief.phase;
+        self.emit(Event::CheckStarted {
+            phase: phase.to_owned(),
+            command: name.to_owned(),
+            run: run.to_owned(),
+        })?;
+        let log = self.store.artifact_path(self.id, &format!("check-{phase}-{name}.log"));
+        let output = File::create(&log)?;
+        let mut shell = Command::new("sh");
+        shell.arg("-c").arg(run).current_dir(brief.workdir).env(BASE_VAR, brief.base);
+        shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
+        process::in_own_group(&mut shell);
+        let mut child = shell.spawn()?;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if self.cancelled() {
+                process::stop_group(&mut child);
+                return Err(Stop::Cancelled);
+            }
+            std::thread::sleep(CHECK_POLL);
+        };
+        let output = process::tail(&std::fs::read_to_string(&log).unwrap_or_default(), OUTPUT_TAIL_LINES);
+        let passed = status.success();
+        self.emit(Event::CheckFinished {
+            phase: phase.to_owned(),
+            command: name.to_owned(),
+            passed,
+            expect: gate.expect,
+            output: output.clone(),
+        })?;
+        if passed == (gate.expect == Expect::Pass) {
+            return Ok(None);
+        }
+        let message = match gate.expect {
+            Expect::Pass => format!("{phase}: {name} failed ({status})\n{output}"),
+            Expect::Fail => format!("{phase}: {name} passed but was expected to fail before the change is made\n{output}"),
+        };
+        Ok(Some(Failure {
+            command: name.to_owned(),
+            run: run.to_owned(),
+            output,
+            message,
+        }))
     }
 
     fn emit(&self, event: Event) -> Result<()> {
@@ -1931,34 +2143,70 @@ fn headline(feedback: &str) -> String {
     cut.rsplit_once(' ').map_or(cut.clone(), |(kept, _)| kept.to_owned())
 }
 
-fn with_section(config: &str, name: &str, body: &str) -> String {
-    let header = format!("[{name}]");
+fn without_tables(config: &str, name: &str) -> String {
     let mut kept = Vec::new();
     let mut inside = false;
     for line in config.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
-            inside = trimmed == header;
+            let header = trimmed.trim_start_matches('[');
+            let rest = header.strip_prefix(name).unwrap_or(header);
+            inside = header.starts_with(name) && rest.starts_with([']', '.']);
         }
         if !inside {
             kept.push(line);
         }
     }
-    let kept = kept.join("\n");
-    let kept = kept.trim_end();
-    let gap = if kept.is_empty() { "" } else { "\n\n" };
-    format!("{kept}{gap}{header}\n{}\n", body.trim_end())
+    format!("{}\n", kept.join("\n").trim_end())
 }
 
-fn written_setup(text: &str) -> std::result::Result<(EnvConfig, BTreeMap<String, String>), String> {
+fn with_section(config: &str, name: &str, body: &str) -> String {
+    let kept = without_tables(config, name);
+    let kept = kept.trim_end();
+    let gap = if kept.is_empty() { "" } else { "\n\n" };
+    format!("{kept}{gap}[{name}]\n{}\n", body.trim_end())
+}
+
+fn written_setup(text: &str) -> std::result::Result<Written, String> {
+    let said = |error: toml::de::Error| error.message().to_owned();
     let body: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with("```")).collect();
-    let mut table: toml::Table = toml::from_str(&body.join("\n")).map_err(|error| error.message().to_owned())?;
+    let mut table: toml::Table = toml::from_str(&body.join("\n")).map_err(said)?;
     let commands = match table.remove("commands") {
-        Some(commands) => commands.try_into().map_err(|error: toml::de::Error| error.message().to_owned())?,
+        Some(commands) => commands.try_into().map_err(said)?,
         None => BTreeMap::new(),
     };
-    let environment = table.try_into().map_err(|error: toml::de::Error| error.message().to_owned())?;
-    Ok((environment, commands))
+    let tests: Vec<TestRunner> = match table.remove(TESTS) {
+        Some(tests) => tests.try_into().map_err(said)?,
+        None => Vec::new(),
+    };
+    if let Some(problem) = tests.iter().find_map(TestRunner::problem) {
+        return Err(problem);
+    }
+    let environment = table.try_into().map_err(said)?;
+    Ok(Written {
+        environment,
+        commands,
+        tests,
+    })
+}
+
+fn try_command(command: &str, dir: &Path, base: &str) -> std::io::Result<std::result::Result<(), String>> {
+    let tried = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(dir)
+        .env(BASE_VAR, base)
+        .stdin(Stdio::null())
+        .output()?;
+    if tried.status.success() {
+        return Ok(Ok(()));
+    }
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&tried.stdout),
+        String::from_utf8_lossy(&tried.stderr)
+    );
+    Ok(Err(format!("({}):\n{}", tried.status, process::tail(&said, OUTPUT_TAIL_LINES))))
 }
 
 fn flow_files(dir: &Path) -> Vec<PathBuf> {

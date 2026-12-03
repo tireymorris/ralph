@@ -82,6 +82,10 @@ pub fn switch(dir: &Path, branch: &str) -> Result<()> {
     git(dir, &["switch", "--quiet", branch]).map(drop)
 }
 
+pub fn merge(dir: &Path, branch: &str) -> Result<()> {
+    git(dir, &["merge", "--quiet", "--no-edit", branch]).map(drop)
+}
+
 pub fn has_branch(dir: &Path, branch: &str) -> bool {
     git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
 }
@@ -123,6 +127,10 @@ pub fn changed_files(dir: &Path, base: &str, within: &str) -> Result<Vec<PathBuf
     let tracked = git(dir, &["diff", "--name-only", base, "--", within])?;
     let untracked = git(dir, &["ls-files", "--others", "--exclude-standard", "--", within])?;
     Ok(tracked.lines().chain(untracked.lines()).map(PathBuf::from).collect())
+}
+
+pub fn tracked_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(git(dir, &["ls-files"])?.lines().map(PathBuf::from).collect())
 }
 
 pub fn show(dir: &Path, branch: &str, path: &str) -> Result<String> {

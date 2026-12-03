@@ -9,7 +9,7 @@ Write the tests that will prove the change works, using the project's existing t
 
 The tests must fail now, and for the right reason: the behaviour is missing. A failure from a typo, a bad import in the test itself or broken setup does not count. Add only what the tests need in order to load, such as an empty function or type, and nothing that makes them pass. Run the tests and confirm how they fail.
 
-Commit the tests. Ralph then runs the test command itself and expects it to fail.
+Commit the tests. Ralph then runs the test files you wrote or edited, and only those, and expects them to fail.
 
 If nothing in this task can be tested, for example a change to documentation only, change nothing and say why.
 

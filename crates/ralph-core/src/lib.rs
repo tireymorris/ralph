@@ -18,6 +18,7 @@ pub mod runner;
 pub mod slice;
 pub mod state;
 pub mod store;
+pub mod testing;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod tour;

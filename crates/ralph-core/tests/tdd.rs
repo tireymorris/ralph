@@ -131,3 +131,62 @@ fn a_check_that_keeps_failing_fails_the_run_after_the_allowed_attempts() {
     assert!(state.error.unwrap().contains("No such file"));
     assert_eq!(recoveries(&events), 3);
 }
+
+const RUNNER: &str = "[[tests]]\nname = \"shell\"\nfiles = [\"tests/*.sh\"]\nrun = \"test -f done.txt && ls {files}\"\n\n[[tests.pairs]]\nsource = \"src/{path}.txt\"\ntest = \"tests/{path}.sh\"\n";
+
+fn test_file(repo: &Path, name: &str, text: &str) {
+    fs::create_dir_all(repo.join("tests")).unwrap();
+    fs::write(repo.join("tests").join(name), text).unwrap();
+}
+
+#[test]
+fn only_the_tests_a_change_wrote_and_the_ones_for_the_code_it_touched_are_run() {
+    let repo = git_repo();
+    configure(repo.path(), RUNNER);
+    test_file(repo.path(), "unrelated.sh", "exit 1\n");
+    test_file(repo.path(), "old.sh", "true\n");
+    ralph_core::testkit::git(repo.path(), &["add", "-A"]);
+    ralph_core::testkit::git(repo.path(), &["commit", "-q", "-m", "tests"]);
+    let runner = MockRunner::with_lines(["x"])
+        .touching_when(TESTS_PROMPT, "tests/new.sh")
+        .touching_when(IMPLEMENT_PROMPT, "done.txt")
+        .writing_file("src/old.txt", "changed\n");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert_eq!(checks(&events), [("red", false), ("checks", true)]);
+    assert!(noted(
+        &events,
+        "testing with shell: 1 test file the change wrote or edited (tests/new.sh)"
+    ));
+    assert!(noted(&events, "1 test file for code it touched (tests/old.sh)"));
+}
+
+#[test]
+fn a_change_whose_checks_ran_no_test_says_so() {
+    let repo = git_repo();
+    configure(repo.path(), RUNNER);
+    let runner = MockRunner::with_lines(["x"]).touching_when(IMPLEMENT_PROMPT, "done.txt");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert!(noted(
+        &events,
+        "no tests ran: nothing this change touched has a test Ralph could find"
+    ));
+}
+
+#[test]
+fn a_tests_step_that_wrote_no_test_file_is_sent_back() {
+    let repo = git_repo();
+    configure(repo.path(), RUNNER);
+    let runner = MockRunner::with_lines(["x"]).touching_when(TESTS_PROMPT, "notes.txt");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Failed);
+    assert!(state.error.unwrap().contains("No test file was added or changed"));
+    assert!(recoveries(&events) > 0);
+}

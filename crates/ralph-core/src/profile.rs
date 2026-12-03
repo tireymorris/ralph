@@ -6,8 +6,11 @@ use serde::Serialize;
 
 use crate::config::{self, RepoConfig};
 use crate::error::{Error, Result};
+use crate::testing::{Pair, Related, TestRunner};
 
 const CONVENTION_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
+const TEST: &str = "test";
+const SCRIPTS: &str = "js,jsx,ts,tsx,mjs,cjs";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +38,7 @@ pub struct CommandSpec {
 pub struct Profile {
     pub stacks: Vec<String>,
     pub commands: BTreeMap<String, CommandSpec>,
+    pub tests: Vec<TestRunner>,
     pub context_files: Vec<String>,
 }
 
@@ -69,6 +73,25 @@ impl Profile {
             };
             profile.commands.insert(name.clone(), spec);
         }
+        if let Some(problem) = config.tests.iter().find_map(TestRunner::problem) {
+            return Err(Error::Config {
+                path: config::config_path(repo),
+                message: problem,
+            });
+        }
+        profile.tests = if !config.tests.is_empty() {
+            config.tests.clone()
+        } else if config.commands.contains_key(TEST) {
+            Vec::new()
+        } else {
+            [detect_rspec, detect_node_tests, detect_pytest]
+                .iter()
+                .filter_map(|detect| detect(repo))
+                .collect()
+        };
+        if !profile.tests.is_empty() {
+            profile.commands.remove(TEST);
+        }
         for file in &config.context.files {
             if !repo.join(file).is_file() {
                 let message = format!("context file {file:?} does not exist");
@@ -97,6 +120,11 @@ impl Profile {
             self.commands
                 .iter()
                 .map(|(name, command)| format!("{}: {} ({})", capitalised(name), command.run, command.source.label())),
+        );
+        lines.extend(
+            self.tests
+                .iter()
+                .map(|runner| format!("Tests with {}: {} (only the ones a change touches)", runner.name, runner.run)),
         );
         lines.extend(self.context_files.iter().map(|file| format!("Reads: {file}")));
         lines
@@ -181,4 +209,60 @@ fn detect_python(repo: &Path) -> Option<Detected> {
         commands.push(("lint", "ruff check .".to_owned()));
     }
     Some(("python", commands))
+}
+
+fn detect_rspec(repo: &Path) -> Option<TestRunner> {
+    let pair = |source: &str, test: &str| Pair {
+        source: source.to_owned(),
+        test: test.to_owned(),
+    };
+    (repo.join("Gemfile").is_file() && repo.join("spec").is_dir()).then(|| TestRunner {
+        name: "rspec".to_owned(),
+        files: vec!["spec/**/*_spec.rb".to_owned()],
+        run: "bundle exec rspec {files}".to_owned(),
+        pairs: vec![
+            pair("app/{path}.rb", "spec/{path}_spec.rb"),
+            pair("lib/{path}.rb", "spec/lib/{path}_spec.rb"),
+        ],
+        related: None,
+    })
+}
+
+fn detect_node_tests(repo: &Path) -> Option<TestRunner> {
+    let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(repo.join("package.json")).ok()?).ok()?;
+    let depends = |name: &str| manifest["devDependencies"][name].is_string() || manifest["dependencies"][name].is_string();
+    let exec = [("pnpm-lock.yaml", "pnpm exec"), ("yarn.lock", "yarn")]
+        .into_iter()
+        .find_map(|(lockfile, exec)| repo.join(lockfile).is_file().then_some(exec))
+        .unwrap_or("npx");
+    let (name, run, related) = if depends("vitest") {
+        ("vitest", "vitest run {files}", "vitest related --run --passWithNoTests {files}")
+    } else if depends("jest") {
+        ("jest", "jest {files}", "jest --passWithNoTests --findRelatedTests {files}")
+    } else {
+        return None;
+    };
+    Some(TestRunner {
+        name: name.to_owned(),
+        files: vec![
+            format!("**/*.{{test,spec}}.{{{SCRIPTS}}}"),
+            format!("**/__tests__/**/*.{{{SCRIPTS}}}"),
+        ],
+        run: format!("{exec} {run}"),
+        pairs: Vec::new(),
+        related: Some(Related {
+            sources: vec![format!("**/*.{{{SCRIPTS},vue,svelte}}")],
+            run: format!("{exec} {related}"),
+        }),
+    })
+}
+
+fn detect_pytest(repo: &Path) -> Option<TestRunner> {
+    (repo.join("pyproject.toml").is_file() || repo.join("requirements.txt").is_file()).then(|| TestRunner {
+        name: "pytest".to_owned(),
+        files: vec!["**/test_*.py".to_owned(), "**/*_test.py".to_owned()],
+        run: "pytest {files}".to_owned(),
+        pairs: Vec::new(),
+        related: None,
+    })
 }
