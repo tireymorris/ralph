@@ -5,7 +5,7 @@ use std::process::Command;
 
 use crate::error::{Error, Result};
 
-const STATE_EXCLUDE: &str = ".ralph/state/";
+const STATE_EXCLUDE: &str = ".ralph/";
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let failed = |message: String| Error::Git {
@@ -53,15 +53,6 @@ pub fn has_remote(dir: &Path, remote: &str) -> bool {
 
 pub fn has_commits_since(dir: &Path, base: &str) -> Result<bool> {
     Ok(git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])? != "0")
-}
-
-pub fn commit_only(dir: &Path, paths: &[&str], message: &str) -> Result<()> {
-    let mut add = vec!["add", "--"];
-    add.extend(paths);
-    git(dir, &add)?;
-    let mut commit = vec!["commit", "--quiet", "--only", "-m", message, "--"];
-    commit.extend(paths);
-    git(dir, &commit).map(drop)
 }
 
 pub fn commit_everything(dir: &Path, message: &str) -> Result<()> {
@@ -127,18 +118,8 @@ pub fn changed_files(dir: &Path, base: &str, within: &str) -> Result<Vec<PathBuf
     Ok(tracked.lines().chain(untracked.lines()).map(PathBuf::from).collect())
 }
 
-pub fn is_ignored(dir: &Path, path: &str) -> bool {
-    git(dir, &["check-ignore", "-q", path]).is_ok()
-}
-
 pub fn show(dir: &Path, branch: &str, path: &str) -> Result<String> {
     git(dir, &["show", &format!("{branch}:{path}")])
-}
-
-pub fn take_from(dir: &Path, branch: &str, paths: &[String]) -> Result<()> {
-    let mut args = vec!["checkout", branch, "--"];
-    args.extend(paths.iter().map(String::as_str));
-    git(dir, &args).map(drop)
 }
 
 pub fn add_detached_worktree(repo: &Path, path: &Path, commit: &str) -> Result<()> {

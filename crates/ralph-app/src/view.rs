@@ -1010,7 +1010,7 @@ fn instructions_page(app: &App) -> Element<'_, Message> {
         let source = match viewed.source {
             FragmentSource::Builtin => "Ralph's own wording. Saving a change keeps it in this repository only.",
             FragmentSource::User => "Your wording, from ~/.config/ralph/fragments. Saving here keeps the change in this repository only.",
-            FragmentSource::Repo => "Changed for this repository, in .ralph/fragments. Commit the file to share it with your team.",
+            FragmentSource::Repo => "Changed for this repository, in .ralph/fragments. Ralph keeps it out of git; add it yourself to share it with your team.",
         };
         let title = viewed.title.strip_prefix(SHARED).unwrap_or(&viewed.title);
         let editor = text_editor(app.editor())

@@ -27,9 +27,9 @@ To try it without spending anything on agents, start it with the built-in mock a
 
 ## Use
 
-Run `ralph`. It opens the repository you start it in, or the last one you used; **Open a repository**, or the repository name in the sidebar, picks another. Ralph keeps its state in `.ralph/state/` inside the repository and hides it from git itself.
+Run `ralph`. It opens the repository you start it in, or the last one you used; **Open a repository**, or the repository name in the sidebar, picks another. Ralph keeps everything it writes in `.ralph/` inside the repository and hides that folder from git itself, so nothing of Ralph's lands in your pull requests.
 
-1. **Set up, once per repository.** Ralph checks its work in your running app, so it has to know how to start it. Press **Set up**: an agent reads the repository, works out how to start the app, starts it, writes a few starter flows and replays them, then shows you what it found. Approve and it is saved to `.ralph/config.toml`. Add a hint first if there is something the repository does not say, like "start it the way bin/dev does". You can skip this; Ralph then builds and tests but cannot check the running app or record a demo.
+1. **Set up, once per repository.** Ralph checks its work in your running app, so it has to know how to start it. Press **Set up**: an agent reads the repository, works out how to start the app, starts it, writes a few starter flows and replays them, then shows you what it found. Approve and it is saved to `.ralph/config.toml` and `.ralph/flows`. Add a hint first if there is something the repository does not say, like "start it the way bin/dev does". You can skip this; Ralph then builds and tests but cannot check the running app or record a demo.
 2. **New change.** Say what to change the way you would to a teammate and press **Start**. The two boxes run it without stopping for your approval, or pause after each pull request.
 3. **Review three things.** A change moves through **Proposal · Plan · Build · Result**, and stops for you three times:
    - **Proposal.** Ralph mocks the change quickly and records it in your app. Watch the recording and read what it assumed, then **Looks right** or **Request changes** until it is what you meant.
@@ -44,7 +44,7 @@ Click any screenshot, or press **Full view**, and the recording fills the window
 
 ## How a run works
 
-Each run is a detached process with its own git worktree and branch (`ralph/<id>`), so runs never touch your checkout or each other. State lives in `.ralph/state/`, which Ralph keeps out of git.
+Each run is a detached process with its own git worktree and branch (`ralph/<id>`), so runs never touch your checkout or each other. State lives in `.ralph/state/`.
 
 | Phase | What happens |
 |-------|--------------|
@@ -64,7 +64,7 @@ Agents run through Claude Code by default. `RALPH_RUNNER` or `runner` in the con
 
 Everything here is optional, and Set up writes the common parts for you. Without config Ralph detects commands for Rust, Go, Ruby, Node and Python and reads `CLAUDE.md` and `AGENTS.md`. Settings shows what a repository will get. The steps themselves are fixed; what you change is the wording each agent gets, on the Instructions screen.
 
-`.ralph/config.toml`, checked in:
+`.ralph/config.toml`:
 
 ```toml
 runner = "mine"                       # default: claude
@@ -93,7 +93,7 @@ replace = "Order #<id>"
 remote = "upstream"                   # default: origin
 ```
 
-A flow is `.ralph/flows/<name>.toml`, replayed in headless Chrome or the shell. Agents add and update flows as they build:
+A flow is `.ralph/flows/<name>.toml`, replayed in headless Chrome or the shell. Agents add and update flows as they build, and Ralph copies them back to your checkout when a change finishes:
 
 ```toml
 demo = true                 # record in every run's demo
@@ -119,7 +119,7 @@ run = "bin/todos list"      # a shell command; needs no browser
 snapshot = "listed"
 ```
 
-Agent instructions are Jinja templates. Saving one on the Instructions screen writes `.ralph/fragments/<name>.md`; commit it to share it. A file of the same name in `~/.config/ralph/fragments/` applies to every repository you open.
+Agent instructions are Jinja templates. Saving one on the Instructions screen writes `.ralph/fragments/<name>.md`. To share anything under `.ralph/` with your team, add it to git yourself with `git add -f`. A file of the same name in `~/.config/ralph/fragments/` applies to every repository you open.
 
 ## Development
 

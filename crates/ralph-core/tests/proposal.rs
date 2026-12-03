@@ -78,7 +78,7 @@ fn a_change_stops_for_a_recorded_proposal_then_a_plan_then_the_result() {
     assert_eq!(artifact, "plan");
     assert!(content.contains("## The pull requests\n\n1. "), "{content}");
     let worktree = state.worktree.clone().unwrap();
-    assert!(git(&worktree, &["log", "--format=%s"]).contains("add the flow the proposal was shown with"));
+    assert_eq!(git(&worktree, &["ls-files", ".ralph"]), "", "flows stay out of git");
     assert!(worktree.join(".ralph/flows/notes.toml").exists());
 
     let state = approve(&engine, &run);
@@ -168,7 +168,7 @@ fn a_proposal_that_recorded_nothing_says_so_and_names_its_branch() {
 }
 
 #[test]
-fn a_repository_that_keeps_ralph_out_of_git_still_gets_its_flow_recorded_and_kept() {
+fn a_flow_is_recorded_and_kept_in_the_checkout_even_when_the_repository_ignores_ralph_itself() {
     let repo = git_repo();
     fs::write(repo.path().join(".gitignore"), ".ralph/\n").unwrap();
     git(repo.path(), &["add", "-A"]);

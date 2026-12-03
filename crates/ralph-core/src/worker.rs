@@ -39,7 +39,6 @@ const CHANGE: &str = "change";
 const BASE: &str = "base";
 const DEMO: &str = "demo";
 const FLOWS_PATH: &str = ".ralph/flows";
-const FLOW_PROBE: &str = ".ralph/flows/probe.toml";
 const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
 const TOUR: &str = "tour";
@@ -50,7 +49,6 @@ const REVIEW: &str = "review";
 const ADDRESS_REVIEW: &str = "address-review";
 const PR_DESCRIPTION: &str = "pr-description";
 const MOCK_COMMIT: &str = "mock the proposal";
-const PROPOSAL_COMMIT: &str = "add the flow the proposal was shown with";
 const NOTHING_TO_SHOW: &str = "nothing to show";
 const DEMO_STOP: &str = "The demo";
 const CHANGES: &str = "changes";
@@ -60,7 +58,6 @@ const SETUP: &str = "setup";
 const ENVIRONMENT: &str = "environment";
 const ENVIRONMENT_FILE: &str = "environment.toml";
 const SETUP_ATTEMPTS: u32 = 3;
-const SETUP_COMMIT: &str = "set up ralph";
 const SLICE_NAME_CHARS: usize = 60;
 const KEPT_OUT: [&str; 2] = ["-body", "-questions"];
 
@@ -142,7 +139,6 @@ impl Brief<'_> {
             "branch": self.branch,
             "artifact_path": artifact_path,
             "flows": self.flows,
-            "private_flows": git::is_ignored(self.workdir, FLOW_PROBE),
             "artifact": artifact_path.and_then(Path::file_stem).and_then(|stem| stem.to_str()),
             "artifacts": artifacts,
             "feedback": feedback,
@@ -251,10 +247,7 @@ impl Worker<'_> {
                 let branch = format!("ralph/{}", self.id);
                 let base = git::head(&self.workspace.repo)?;
                 git::add_worktree(&self.workspace.repo, &workdir, &branch)?;
-                if git::is_ignored(&workdir, FLOW_PROBE) {
-                    copy_flows(&self.workspace.repo, &workdir)
-                        .map_err(|error| Stop::Failed(format!("could not copy the flows: {error}")))?;
-                }
+                copy_flows(&self.workspace.repo, &workdir).map_err(|error| Stop::Failed(format!("could not copy the flows: {error}")))?;
                 self.emit(Event::WorktreeCreated {
                     path: workdir.clone(),
                     branch: branch.clone(),
@@ -335,20 +328,20 @@ impl Worker<'_> {
                 self.run_phase(&mut session, &phase, None)?;
             }
         }
-        if git::is_ignored(&session.workdir, FLOW_PROBE) && !differing_flows(&self.workspace.repo, &session.workdir).is_empty() {
+        let kept = differing_flows(&self.workspace.repo, &session.workdir);
+        if !kept.is_empty() {
             copy_flows(&session.workdir, &self.workspace.repo)
                 .map_err(|error| Stop::Failed(format!("could not keep the flows: {error}")))?;
-            self.note("this repository keeps .ralph out of git, so the flows were copied to .ralph/flows in your checkout")?;
+            let names: Vec<String> = kept.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+            self.note(&format!("kept {} in your checkout for the next change", names.join(", ")))?;
         }
         Ok(())
     }
 
     fn changed_flows(&self, brief: &Brief<'_>) -> std::result::Result<Vec<PathBuf>, Stop> {
         let mut changed = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?;
-        if git::is_ignored(brief.workdir, FLOW_PROBE) {
-            let unseen = differing_flows(&self.workspace.repo, brief.workdir);
-            changed.extend(unseen.into_iter().filter(|path| !changed.contains(path)).collect::<Vec<_>>());
-        }
+        let unseen = differing_flows(&self.workspace.repo, brief.workdir);
+        changed.extend(unseen.into_iter().filter(|path| !changed.contains(path)).collect::<Vec<_>>());
         Ok(changed)
     }
 
@@ -448,19 +441,9 @@ impl Worker<'_> {
             std::fs::create_dir_all(&saved)?;
             std::fs::copy(flow::flows_dir(&session.workdir).join(&file), saved.join(&file))?;
         }
-        let mut paths = vec![".ralph/config.toml"];
-        if !flows.is_empty() {
-            paths.push(FLOWS_PATH);
-        }
         self.emit(Event::EnvironmentSaved {
             flows: flows.into_iter().map(|flow| flow.name).collect(),
         })?;
-        match git::commit_only(repo, &paths, SETUP_COMMIT) {
-            Ok(()) => self.note(&format!("committed it as \"{SETUP_COMMIT}\", so every change starts with it"))?,
-            Err(error) => self.note(&format!(
-                "could not commit it ({error}); commit .ralph/config.toml and .ralph/flows yourself so changes can use them"
-            ))?,
-        }
         Ok(self.emit(Event::PhaseCompleted { phase: SETUP.to_owned() })?)
     }
 
@@ -815,17 +798,11 @@ impl Worker<'_> {
         if flows.is_empty() {
             return Ok(());
         }
-        if git::is_ignored(brief.workdir, FLOW_PROBE) {
-            for path in &flows {
+        for path in &flows {
+            if let Ok(text) = git::show(brief.workdir, &branch, path) {
                 let file = brief.workdir.join(path);
-                if let Some(text) = git::show(brief.workdir, &branch, path).ok().filter(|_| !file.exists()) {
-                    std::fs::write(&file, format!("{text}\n")).map_err(|error| Stop::Failed(format!("{}: {error}", file.display())))?;
-                }
+                std::fs::write(&file, format!("{text}\n")).map_err(|error| Stop::Failed(format!("{}: {error}", file.display())))?;
             }
-        } else {
-            git::take_from(brief.workdir, &branch, &flows)?;
-            let paths: Vec<&str> = flows.iter().map(String::as_str).collect();
-            git::commit_only(brief.workdir, &paths, PROPOSAL_COMMIT)?;
         }
         self.note(&format!("kept {} for the real change to pass", flows.join(", ")))
     }

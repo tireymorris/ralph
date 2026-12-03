@@ -15,7 +15,7 @@ Then write the flow that shows it off, as `.ralph/flows/<short-name>.toml`: the 
 
 {% include "flows" %}
 
-Commit the mock{% if not private_flows %} and the flow{% endif %}. Then write notes to `{{ artifact_path }}` with exactly these headings:
+Commit the mock. Then write notes to `{{ artifact_path }}` with exactly these headings:
 
 ## What you will see
 
@@ -34,7 +34,7 @@ If there is truly nothing a recording could show, write only `Nothing to show: <
 
 ## Requested changes
 
-The proposal was sent back. Change the mock and the flow, commit{% if private_flows %} the mock{% endif %}, and rewrite the notes.
+The proposal was sent back. Change the mock and the flow, commit the mock, and rewrite the notes.
 
 Feedback: {{ feedback }}
 {% endif %}

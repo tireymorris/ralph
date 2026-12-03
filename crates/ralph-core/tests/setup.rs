@@ -65,8 +65,8 @@ fn setting_up_tries_the_environment_and_saves_it_with_its_flows_once_approved() 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert_eq!(engine.environment().unwrap().map(|env| env.up), Some("true".into()));
     assert_eq!(fs::read_to_string(repo.path().join(".ralph/flows/seeded.toml")).unwrap(), FLOW);
-    let committed = ralph_core::testkit::git(repo.path(), &["show", "--name-only", "--format=%s", "HEAD"]);
-    assert_eq!(committed, "set up ralph\n\n.ralph/config.toml\n.ralph/flows/seeded.toml");
+    let status = ralph_core::testkit::git(repo.path(), &["status", "--porcelain"]);
+    assert_eq!(status, "", "what setup saves stays out of git");
 }
 
 #[test]
