@@ -474,7 +474,7 @@ impl Worker<'_> {
             if !working.tried.is_empty() {
                 content.extend([
                     String::new(),
-                    "Tests. Ralph runs the ones a change wrote and the ones for the code it touched, never the whole suite. Each ran one test file here:"
+                    "Tests. Ralph runs the ones a change wrote and the existing ones found to exercise it, never the whole suite. Each ran one test file here:"
                         .to_owned(),
                     String::new(),
                 ]);
