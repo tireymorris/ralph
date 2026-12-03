@@ -11,7 +11,7 @@ use ralph_core::event::Event;
 use ralph_core::id::RunId;
 use ralph_core::runner::{MOCK_DESIGN, MockRunner};
 use ralph_core::state::{RunState, Status, Waiting};
-use ralph_core::testkit::{git, git_repo};
+use ralph_core::testkit::{classic_repo, git};
 
 const WAIT: Duration = Duration::from_secs(15);
 const BUILDING: &str = "You are building a throwaway prototype";
@@ -53,7 +53,7 @@ fn at_prototype_approval(engine: &Engine, run: &RunId) -> RunState {
 
 #[test]
 fn a_change_with_a_user_interface_is_prototyped_for_approval_on_a_throwaway_branch() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &runner());
     let run = start(&engine, false);
 
@@ -76,7 +76,7 @@ fn a_change_with_a_user_interface_is_prototyped_for_approval_on_a_throwaway_bran
 
 #[test]
 fn the_approved_prototype_guides_the_build_but_its_code_is_left_behind() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = runner();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, true);
@@ -91,7 +91,7 @@ fn the_approved_prototype_guides_the_build_but_its_code_is_left_behind() {
     );
     assert_eq!(
         git(repo.path(), &["ls-tree", "--name-only", &format!("ralph/{run}-prototype")]),
-        "prototype-page.html"
+        ".ralph\nprototype-page.html"
     );
     let implement = runner
         .prompts()
@@ -106,7 +106,7 @@ fn the_approved_prototype_guides_the_build_but_its_code_is_left_behind() {
 
 #[test]
 fn a_prototype_can_be_sent_back_with_feedback() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = runner();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -131,7 +131,7 @@ fn a_prototype_can_be_sent_back_with_feedback() {
 
 #[test]
 fn a_change_without_a_user_interface_is_not_prototyped() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, true);
@@ -151,7 +151,7 @@ fn a_change_without_a_user_interface_is_not_prototyped() {
 
 #[test]
 fn a_prototype_phase_needs_a_prompt() {
-    let repo = git_repo();
+    let repo = classic_repo();
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
     fs::write(
         repo.path().join(".ralph/config.toml"),

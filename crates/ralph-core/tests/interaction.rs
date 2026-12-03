@@ -12,7 +12,7 @@ use ralph_core::event::Event;
 use ralph_core::id::RunId;
 use ralph_core::runner::{MOCK_DESIGN, MockRunner};
 use ralph_core::state::{RunState, Status, Waiting};
-use ralph_core::testkit::git_repo;
+use ralph_core::testkit::classic_repo;
 
 const WAIT: Duration = Duration::from_secs(10);
 const QUESTIONS: &str = "Some thoughts first.\n- Which database?\n- Should it be behind a flag?\n";
@@ -45,7 +45,7 @@ fn asking() -> MockRunner {
 
 #[test]
 fn a_run_asks_its_questions_and_uses_the_answers() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = asking();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -74,7 +74,7 @@ fn a_run_asks_its_questions_and_uses_the_answers() {
 
 #[test]
 fn a_run_with_no_questions_goes_straight_to_the_design() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]).writing("clarify-questions", ""));
     let run = start(&engine, false);
 
@@ -85,7 +85,7 @@ fn a_run_with_no_questions_goes_straight_to_the_design() {
 
 #[test]
 fn an_approved_design_is_handed_to_the_implementation() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -112,7 +112,7 @@ fn an_approved_design_is_handed_to_the_implementation() {
 
 #[test]
 fn requested_changes_send_the_design_back_with_the_feedback() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -136,7 +136,7 @@ fn requested_changes_send_the_design_back_with_the_feedback() {
 
 #[test]
 fn an_auto_run_asks_nothing_and_approves_its_own_design() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = asking();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, true);
@@ -155,7 +155,7 @@ fn an_auto_run_asks_nothing_and_approves_its_own_design() {
 
 #[test]
 fn replies_are_only_accepted_when_the_run_is_waiting_for_them() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &asking());
     let run = start(&engine, false);
     settle(&engine, &run);
@@ -190,7 +190,7 @@ fn replies_are_only_accepted_when_the_run_is_waiting_for_them() {
 
 #[test]
 fn a_waiting_run_can_be_cancelled() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &asking());
     let run = start(&engine, false);
     settle(&engine, &run);
@@ -202,7 +202,7 @@ fn a_waiting_run_can_be_cancelled() {
 
 #[test]
 fn an_agent_that_does_not_write_its_design_fails_the_run() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]).writing_nothing());
     let run = start(&engine, true);
 
@@ -214,7 +214,7 @@ fn an_agent_that_does_not_write_its_design_fails_the_run() {
 
 #[test]
 fn approval_needs_something_to_approve() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let config = "[[pipeline]]\nname = \"plan\"\nkind = \"agent\"\nprompt = \"plan\"\napprove = true\n";
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
     fs::write(repo.path().join(".ralph/config.toml"), config).unwrap();

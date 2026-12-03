@@ -10,7 +10,7 @@ use ralph_core::id::RunId;
 use ralph_core::runner::MockRunner;
 use ralph_core::slice::Slice;
 use ralph_core::state::{RunState, Status, Waiting};
-use ralph_core::testkit::git_repo;
+use ralph_core::testkit::classic_repo;
 
 const WAIT: Duration = Duration::from_secs(10);
 const TWO_SLICES: &str = r#"
@@ -57,7 +57,7 @@ fn slice_list(state: &RunState) -> &str {
 
 #[test]
 fn the_approved_design_is_split_into_slices_for_approval() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]).writing("slices", TWO_SLICES);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -83,7 +83,7 @@ fn the_approved_design_is_split_into_slices_for_approval() {
 
 #[test]
 fn approved_slices_are_recorded_on_the_run_and_given_to_the_implementation() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]).writing("slices", TWO_SLICES);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -113,7 +113,7 @@ fn approved_slices_are_recorded_on_the_run_and_given_to_the_implementation() {
 
 #[test]
 fn an_invalid_slice_list_goes_back_to_the_agent_with_the_problem() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]).writing_in_turn("slices", [NO_TESTS, TWO_SLICES]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -127,7 +127,7 @@ fn an_invalid_slice_list_goes_back_to_the_agent_with_the_problem() {
 
 #[test]
 fn a_slice_list_that_stays_invalid_fails_the_run() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]).writing("slices", "this is not a list"));
     let run = start(&engine, true);
 
@@ -139,7 +139,7 @@ fn a_slice_list_that_stays_invalid_fails_the_run() {
 
 #[test]
 fn slices_can_be_sent_back_with_feedback() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]).writing("slices", TWO_SLICES);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -164,7 +164,7 @@ fn slices_can_be_sent_back_with_feedback() {
 
 #[test]
 fn an_auto_run_records_its_slices_without_waiting() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]).writing("slices", TWO_SLICES));
     let run = start(&engine, true);
 

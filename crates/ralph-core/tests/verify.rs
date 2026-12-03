@@ -11,7 +11,7 @@ use ralph_core::event::Event;
 use ralph_core::pipeline::PhaseKind;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{RunState, Status};
-use ralph_core::testkit::{git, git_repo};
+use ralph_core::testkit::{classic_repo, git};
 
 const WAIT: Duration = Duration::from_secs(10);
 const PIPELINE: &str = r#"
@@ -30,7 +30,7 @@ const GREETING: &str = "[[step]]\nrun = \"cat greeting.txt\"\nsnapshot = \"greet
 const FIXED: &str = "[[step]]\nrun = \"test -f fixed.txt || { echo 'not fixed yet'; exit 1; }\"\n";
 
 fn repo_with(config: &str, flows: &[(&str, &str)]) -> tempfile::TempDir {
-    let repo = git_repo();
+    let repo = classic_repo();
     fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
     fs::write(repo.path().join(".ralph/config.toml"), config).unwrap();
     for (name, text) in flows {
@@ -172,7 +172,7 @@ fn an_environment_that_does_not_start_fails_the_run() {
 #[test]
 fn the_implementing_agent_is_taught_to_write_flows_only_where_the_repository_uses_them() {
     let with_flows = repo_with(PIPELINE, &[("greeting", GREETING)]);
-    let without = git_repo();
+    let without = classic_repo();
     let (teaching, plain) = (
         MockRunner::with_lines(["x"]).touching("greeting.txt"),
         MockRunner::with_lines(["x"]),
@@ -194,7 +194,7 @@ fn the_implementing_agent_is_taught_to_write_flows_only_where_the_repository_use
 
 #[test]
 fn the_default_pipeline_verifies_before_publishing() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = Engine::open(repo.path());
     let pipeline = engine.pipeline().unwrap();
 
@@ -208,7 +208,7 @@ fn the_default_pipeline_verifies_before_publishing() {
 
 #[test]
 fn a_verify_phase_must_name_a_fix_fragment_that_exists() {
-    let repo = git_repo();
+    let repo = classic_repo();
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
     fs::write(
         repo.path().join(".ralph/config.toml"),

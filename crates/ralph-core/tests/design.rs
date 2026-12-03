@@ -10,7 +10,7 @@ use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::id::RunId;
 use ralph_core::runner::{MOCK_DESIGN, MockRunner};
 use ralph_core::state::{Status, Waiting};
-use ralph_core::testkit::git_repo;
+use ralph_core::testkit::classic_repo;
 
 const WAIT: Duration = Duration::from_secs(10);
 const NO_RISKS: &str =
@@ -34,7 +34,7 @@ fn start(engine: &Engine, auto: bool) -> RunId {
 
 #[test]
 fn a_run_designs_the_change_for_approval_before_any_code_is_written() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -57,7 +57,7 @@ fn a_run_designs_the_change_for_approval_before_any_code_is_written() {
 
 #[test]
 fn a_design_missing_a_required_part_goes_back_to_the_agent_before_anyone_reviews_it() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(["x"]).writing_in_turn("design", [NO_RISKS, MOCK_DESIGN]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -74,7 +74,7 @@ fn a_design_missing_a_required_part_goes_back_to_the_agent_before_anyone_reviews
 
 #[test]
 fn a_design_that_stays_incomplete_fails_the_run_and_says_what_is_missing() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]).writing("design", NO_RISKS));
     let run = start(&engine, true);
 
@@ -86,7 +86,7 @@ fn a_design_that_stays_incomplete_fails_the_run_and_says_what_is_missing() {
 
 #[test]
 fn required_parts_need_something_to_be_written() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let config = "[[pipeline]]\nname = \"design\"\nkind = \"agent\"\nprompt = \"design\"\nrequires = [\"## Risks\"]\n";
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
     fs::write(repo.path().join(".ralph/config.toml"), config).unwrap();

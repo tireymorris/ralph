@@ -12,7 +12,7 @@ use ralph_core::event::Event;
 use ralph_core::id::RunId;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{SliceStatus, Status};
-use ralph_core::testkit::{git, git_repo};
+use ralph_core::testkit::{classic_repo, git};
 
 const WAIT: Duration = Duration::from_secs(20);
 const FEEDBACK: &str = "Round the total to two decimals";
@@ -95,7 +95,7 @@ fn timeline(engine: &Engine, run: &RunId) -> Vec<String> {
 
 #[test]
 fn feedback_on_a_completed_run_is_built_as_one_more_slice_on_top_of_the_stack() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = runner();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);
@@ -131,7 +131,7 @@ fn feedback_on_a_completed_run_is_built_as_one_more_slice_on_top_of_the_stack() 
 
 #[test]
 fn a_follow_up_opens_a_pull_request_only_for_the_new_slice() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let origin = tempfile::tempdir().unwrap();
     git(origin.path(), &["init", "-q", "--bare"]);
     git(repo.path(), &["remote", "add", "origin", origin.path().to_str().unwrap()]);
@@ -153,7 +153,7 @@ fn a_follow_up_opens_a_pull_request_only_for_the_new_slice() {
 
 #[test]
 fn feedback_on_a_failed_run_continues_from_where_it_stopped() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = runner().failing_when("slice 2 of 2", "keep it small");
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);
@@ -175,7 +175,7 @@ fn feedback_on_a_failed_run_continues_from_where_it_stopped() {
 
 #[test]
 fn a_cancelled_run_can_be_continued_with_feedback() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 2000))
         .delay(Duration::from_millis(5))
         .finishing_when("go faster");
@@ -192,7 +192,7 @@ fn a_cancelled_run_can_be_continued_with_feedback() {
 
 #[test]
 fn only_a_finished_run_takes_a_follow_up_and_it_needs_words() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 2000)).delay(Duration::from_millis(5));
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);

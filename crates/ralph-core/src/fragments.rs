@@ -11,7 +11,7 @@ use crate::config;
 use crate::error::{Error, Result};
 
 const EXTENSION: &str = "md";
-const BUILTIN: [(&str, &str); 21] = [
+const BUILTIN: [(&str, &str); 24] = [
     ("address-review", include_str!("../fragments/address-review.md")),
     ("clarify", include_str!("../fragments/clarify.md")),
     ("commit-rules", include_str!("../fragments/commit-rules.md")),
@@ -21,7 +21,10 @@ const BUILTIN: [(&str, &str); 21] = [
     ("fix-flow", include_str!("../fragments/fix-flow.md")),
     ("flows", include_str!("../fragments/flows.md")),
     ("implement", include_str!("../fragments/implement.md")),
+    ("plan", include_str!("../fragments/plan.md")),
+    ("plan-review", include_str!("../fragments/plan-review.md")),
     ("pr-description", include_str!("../fragments/pr-description.md")),
+    ("proposal", include_str!("../fragments/proposal.md")),
     ("prototype", include_str!("../fragments/prototype.md")),
     ("repo-context", include_str!("../fragments/repo-context.md")),
     ("review", include_str!("../fragments/review.md")),
@@ -137,7 +140,10 @@ impl Fragments {
     }
 }
 
-const TITLES: [(&str, &str); 21] = [
+const TITLES: [(&str, &str); 24] = [
+    ("proposal", "Mocking the proposal"),
+    ("plan", "Planning the code"),
+    ("plan-review", "Reviewing the plan"),
     ("clarify", "Asking you questions"),
     ("design", "Writing the design"),
     ("prototype", "Building the prototype"),

@@ -71,6 +71,8 @@ pub struct Prototype {
     pub branch: String,
     pub notes: String,
     pub screenshots: Vec<PathBuf>,
+    #[serde(default)]
+    pub demos: Vec<Demo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,12 +235,14 @@ impl RunState {
                 branch,
                 notes,
                 screenshots,
+                demos,
                 ..
             } => {
                 self.prototype = Some(Prototype {
                     branch: branch.clone(),
                     notes: notes.clone(),
                     screenshots: screenshots.clone(),
+                    demos: demos.clone(),
                 });
             }
             Event::SlicesPlanned { slices, .. } => {

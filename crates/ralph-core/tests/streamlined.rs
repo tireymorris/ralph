@@ -1,0 +1,129 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ralph_core::command::{Command, Outcome};
+use ralph_core::engine::{Engine, ThreadSpawner};
+use ralph_core::id::RunId;
+use ralph_core::runner::MockRunner;
+use ralph_core::state::{RunState, Status, Waiting};
+use ralph_core::testkit::{git, git_repo};
+
+const WAIT: Duration = Duration::from_secs(20);
+const FLOW: &str = "[[step]]\nrun = \"cat notes.txt\"\nsnapshot = \"notes\"\n";
+const NOTES: &str = "## What you will see\nThe notes file.\n\n## What I assumed\n- Plain text.\n";
+const TOUR: &str = "## Notes are kept in a file\nThe task asks for notes.\nHunks: H1, H2\n";
+
+fn start(repo: &Path, runner: &MockRunner) -> (Engine, RunId, RunState) {
+    let engine = Engine::with_spawner(repo, Box::new(ThreadSpawner::new(Arc::new(runner.clone()))));
+    let command = Command::StartRun {
+        prompt: "keep notes".into(),
+        auto: false,
+        pause: false,
+    };
+    let Outcome::RunStarted { run } = engine.dispatch(command).unwrap() else {
+        panic!()
+    };
+    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+    (engine, run, state)
+}
+
+fn approval(state: &RunState) -> (&str, &str) {
+    match &state.waiting {
+        Some(Waiting::Approval { artifact, content, .. }) => (artifact.as_str(), content.as_str()),
+        other => panic!(
+            "not waiting for approval: {other:?}, status {:?}, error {:?}",
+            state.status, state.error
+        ),
+    }
+}
+
+fn approve(engine: &Engine, run: &RunId) -> RunState {
+    engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+    engine.wait_until_settled(run, WAIT).unwrap()
+}
+
+fn mocking() -> MockRunner {
+    MockRunner::with_lines(["x"])
+        .writing_file("notes.txt", "remember the milk\n")
+        .writing_file(".ralph/flows/notes.toml", FLOW)
+        .committing()
+        .writing("prototype", NOTES)
+        .writing("tour", TOUR)
+}
+
+#[test]
+fn a_change_stops_for_a_recorded_proposal_then_a_plan_then_the_result() {
+    let repo = git_repo();
+    let runner = mocking();
+
+    let (engine, run, state) = start(repo.path(), &runner);
+
+    let (artifact, content) = approval(&state);
+    assert_eq!(artifact, "prototype");
+    assert!(
+        content.contains("## What I assumed") && content.contains("1 recording to look at"),
+        "{content}"
+    );
+    let proposal = state.prototype.as_ref().unwrap();
+    assert_eq!(proposal.demos.len(), 1);
+    assert!(
+        fs::read_to_string(proposal.demos[0].transcript.as_ref().unwrap())
+            .unwrap()
+            .contains("remember the milk")
+    );
+
+    let state = approve(&engine, &run);
+
+    let (artifact, content) = approval(&state);
+    assert_eq!(artifact, "plan");
+    assert!(content.contains("## The pull requests\n\n1. "), "{content}");
+    let worktree = state.worktree.clone().unwrap();
+    assert!(git(&worktree, &["log", "--format=%s"]).contains("add the flow the proposal was shown with"));
+    assert!(worktree.join(".ralph/flows/notes.toml").exists());
+
+    let state = approve(&engine, &run);
+
+    let (artifact, content) = approval(&state);
+    assert_eq!(artifact, "tour");
+    assert!(
+        content.starts_with("## The demo\n\nRecorded against the real code:\n\n- notes\n\n## 1. Notes are kept in a file"),
+        "{content}"
+    );
+    assert!(content.contains("## What changed on screen"), "{content}");
+    assert_eq!(state.demos.len(), 1);
+
+    let state = approve(&engine, &run);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+}
+
+#[test]
+fn a_reviewer_sends_the_plan_back_before_anyone_reads_it() {
+    let repo = git_repo();
+    let runner = mocking().writing("plan-review", "- put the logic in the store, not the route\n");
+
+    let (engine, run, _state) = start(repo.path(), &runner);
+    approve(&engine, &run);
+
+    let sent_back = runner
+        .prompts()
+        .iter()
+        .filter(|prompt| prompt.contains("put the logic in the store, not the route") && prompt.contains("You are planning the code"))
+        .count();
+    assert_eq!(sent_back, 1);
+}
+
+#[test]
+fn a_change_with_nothing_to_show_goes_straight_to_the_plan() {
+    let repo = git_repo();
+    let runner = MockRunner::with_lines(["x"]).writing("prototype", "Nothing to show: it only renames a module.\n");
+
+    let (_engine, _run, state) = start(repo.path(), &runner);
+
+    assert_eq!(approval(&state).0, "plan");
+    assert!(state.prototype.is_none());
+}

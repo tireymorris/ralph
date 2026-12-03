@@ -49,6 +49,8 @@ pub enum Event {
         branch: String,
         notes: String,
         screenshots: Vec<PathBuf>,
+        #[serde(default)]
+        demos: Vec<Demo>,
     },
     SlicesPlanned {
         phase: String,
@@ -176,6 +178,7 @@ pub enum Control {
     Answer { answers: Vec<String> },
     Approve,
     Revise { feedback: String },
+    Skip,
     Steer,
     FollowUp,
 }
@@ -205,6 +208,10 @@ impl Event {
             Event::ReviewFinished { round, findings, .. } => {
                 let listed: Vec<String> = findings.iter().map(|finding| format!("- {finding}")).collect();
                 format!("review round {round}: {} to address\n{}", findings.len(), listed.join("\n"))
+            }
+            Event::PrototypeBuilt { branch, demos, .. } if !demos.is_empty() => {
+                let noun = if demos.len() == 1 { "recording" } else { "recordings" };
+                format!("proposal mocked on {branch} with {} {noun}", demos.len())
             }
             Event::PrototypeBuilt { branch, screenshots, .. } => {
                 format!("prototype built on {branch} with {} screenshots", screenshots.len())

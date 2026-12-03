@@ -18,7 +18,7 @@ use crate::flow::{self, Flow, Replay};
 use crate::fragments::Fragments;
 use crate::git;
 use crate::id::RunId;
-use crate::pipeline::{DESIGN, Gate, PROTOTYPE, PULL_REQUEST, Phase, PhaseKind, Publish, SLICES, Verify};
+use crate::pipeline::{DESIGN, Gate, PROTOTYPE, PULL_REQUEST, Phase, PhaseKind, Plan, Publish, SLICES, Verify};
 use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
@@ -42,6 +42,12 @@ const FLOWS_PATH: &str = ".ralph/flows";
 const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
 const TOUR: &str = "tour";
+const PLAN: &str = "plan";
+const PLAN_REVIEW: &str = "plan-review";
+const PROPOSAL: &str = "proposal";
+const PROPOSAL_COMMIT: &str = "add the flow the proposal was shown with";
+const NOTHING_TO_SHOW: &str = "nothing to show";
+const DEMO_STOP: &str = "The demo";
 const CHANGES: &str = "changes";
 const ACCEPTED_FILE: &str = "accepted.json";
 const SLUG_CHARS: usize = 40;
@@ -614,7 +620,12 @@ impl Worker<'_> {
             PhaseKind::Slices { prompt: fragment, approve } => {
                 session.slices = self.slices_phase(&brief, fragment, *approve && !auto, artifacts)?;
             }
-            PhaseKind::Prototype { prompt: fragment, approve } => self.prototype_phase(&brief, fragment, *approve && !auto, artifacts)?,
+            PhaseKind::Prototype { prompt: fragment, approve } => {
+                self.prototype_phase(&brief, fragment, *approve && !auto, session.environment.as_ref(), artifacts)?
+            }
+            PhaseKind::Plan(plan) => {
+                session.slices = self.plan_phase(&brief, plan, plan.approve && !auto, artifacts)?;
+            }
             PhaseKind::Publish(publish) => self.publish_phase(
                 &brief,
                 publish,
@@ -627,7 +638,7 @@ impl Worker<'_> {
             PhaseKind::Ask { prompt: fragment } => self.ask_phase(&brief, fragment, artifacts)?,
             PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
             PhaseKind::Gate(gate) => self.gate_phase(&brief, gate, artifacts)?,
-            PhaseKind::Demo => self.demo_phase(&brief, session.environment.as_ref())?,
+            PhaseKind::Demo => self.demo_phase(&brief, session.environment.as_ref()).map(drop)?,
             PhaseKind::Verify(verify) => {
                 let checks = Checks {
                     environment: session.environment.as_ref(),
@@ -805,44 +816,10 @@ impl Worker<'_> {
         artifacts: &mut Artifacts,
     ) -> std::result::Result<Vec<Slice>, Stop> {
         let mut feedback: Option<String> = None;
-        let mut completions = 0;
         loop {
-            let written = self
-                .produce(brief, fragment, Some(SLICES_FILE), feedback.as_deref(), artifacts)?
-                .unwrap_or_default();
-            let slices = match slice::parse(&written) {
-                Ok(slices) => slices,
-                Err(problem) if completions == COMPLETION_ATTEMPTS => {
-                    return Err(Stop::Failed(format!(
-                        "{}: the slice list is still not valid: {problem}",
-                        brief.phase
-                    )));
-                }
-                Err(problem) => {
-                    completions += 1;
-                    self.note(&format!("the slice list is not valid: {problem}; sending it back"))?;
-                    feedback = Some(format!(
-                        "The slice list could not be used: {problem}. Write the whole list again in the required format."
-                    ));
-                    continue;
-                }
-            };
-            let listed = slice::describe(&slices);
-            artifacts.insert(SLICES.to_owned(), listed.clone());
+            let slices = self.draft_slices(brief, fragment, feedback.take(), artifacts)?;
             if approve {
-                let mark = self.store.controls(self.id)?.len();
-                self.emit(Event::ApprovalRequested {
-                    phase: brief.phase.to_owned(),
-                    artifact: SLICES.to_owned(),
-                    content: listed,
-                })?;
-                if let Control::Revise { feedback: text } =
-                    self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))?
-                {
-                    self.emit(Event::RevisionRequested {
-                        phase: brief.phase.to_owned(),
-                        feedback: text.clone(),
-                    })?;
+                if let Some(text) = self.ask(brief.phase, SLICES, slice::describe(&slices))? {
                     feedback = Some(text);
                     continue;
                 }
@@ -859,26 +836,116 @@ impl Worker<'_> {
         }
     }
 
+    fn draft_slices(
+        &self,
+        brief: &Brief<'_>,
+        fragment: &str,
+        mut feedback: Option<String>,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<Vec<Slice>, Stop> {
+        let mut completions = 0;
+        loop {
+            let written = self
+                .produce(brief, fragment, Some(SLICES_FILE), feedback.as_deref(), artifacts)?
+                .unwrap_or_default();
+            match slice::parse(&written) {
+                Ok(slices) => {
+                    artifacts.insert(SLICES.to_owned(), slice::describe(&slices));
+                    return Ok(slices);
+                }
+                Err(problem) if completions == COMPLETION_ATTEMPTS => {
+                    return Err(Stop::Failed(format!(
+                        "{}: the slice list is still not valid: {problem}",
+                        brief.phase
+                    )));
+                }
+                Err(problem) => {
+                    completions += 1;
+                    self.note(&format!("the slice list is not valid: {problem}; sending it back"))?;
+                    feedback = Some(format!(
+                        "The slice list could not be used: {problem}. Write the whole list again in the required format."
+                    ));
+                }
+            }
+        }
+    }
+
+    fn plan_phase(
+        &self,
+        brief: &Brief<'_>,
+        plan: &Plan,
+        approve: bool,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<Vec<Slice>, Stop> {
+        let phase = brief.phase;
+        let mut feedback: Option<String> = None;
+        loop {
+            let mut written = self
+                .produce(brief, &plan.prompt, Some(DESIGN), feedback.as_deref(), artifacts)?
+                .unwrap_or_default();
+            artifacts.insert(DESIGN.to_owned(), written.clone());
+            if let Some(review) = &plan.review {
+                let findings = self.produce(brief, review, Some(PLAN_REVIEW), None, artifacts)?.unwrap_or_default();
+                if !findings.trim().is_empty() {
+                    self.note("a reviewer asked for changes to the plan; sending it back")?;
+                    let asked = format!(
+                        "A reviewer read the plan for code quality and asked for these changes:\n\n{}",
+                        findings.trim()
+                    );
+                    written = self
+                        .produce(brief, &plan.prompt, Some(DESIGN), Some(&asked), artifacts)?
+                        .unwrap_or_default();
+                    artifacts.insert(DESIGN.to_owned(), written.clone());
+                }
+            }
+            let slices = self.draft_slices(brief, &plan.slices, None, artifacts)?;
+            if approve {
+                let content = format!("{}\n\n## The pull requests\n\n{}", written.trim(), slice::describe(&slices));
+                if let Some(text) = self.ask(phase, PLAN, content)? {
+                    feedback = Some(text);
+                    continue;
+                }
+                self.emit(Event::Approved {
+                    phase: phase.to_owned(),
+                    artifact: PLAN.to_owned(),
+                })?;
+            }
+            self.emit(Event::SlicesPlanned {
+                phase: phase.to_owned(),
+                slices: slices.clone(),
+            })?;
+            return Ok(slices);
+        }
+    }
+
     fn prototype_phase(
         &self,
         brief: &Brief<'_>,
         fragment: &str,
         approve: bool,
+        environment: Option<&EnvConfig>,
         artifacts: &mut Artifacts,
     ) -> std::result::Result<(), Stop> {
         let declares_ui = |line: &str| {
             let line = line.trim().to_lowercase();
             line.starts_with("user interface:") && line.contains("yes")
         };
-        if !artifacts.get(DESIGN).is_some_and(|design| design.lines().any(declares_ui)) {
+        if artifacts.get(DESIGN).is_some_and(|design| !design.lines().any(declares_ui)) {
             return self.note("skipped: the design has no user interface");
         }
         let branch = format!("{}-prototype", brief.branch);
         std::fs::create_dir_all(brief.prototype_dir)?;
         git::switch_to_new_branch(brief.workdir, &branch)?;
-        let built = self.build_prototype(brief, fragment, &branch, approve, artifacts);
+        let built = self.build_prototype(brief, fragment, &branch, approve, environment, artifacts);
         git::switch_back(brief.workdir, brief.branch)?;
-        built
+        let flows = built?;
+        if flows.is_empty() {
+            return Ok(());
+        }
+        git::take_from(brief.workdir, &branch, &flows)?;
+        let paths: Vec<&str> = flows.iter().map(String::as_str).collect();
+        git::commit_only(brief.workdir, &paths, PROPOSAL_COMMIT)?;
+        self.note(&format!("kept {} for the real change to pass", flows.join(", ")))
     }
 
     fn build_prototype(
@@ -887,13 +954,43 @@ impl Worker<'_> {
         fragment: &str,
         branch: &str,
         approve: bool,
+        environment: Option<&EnvConfig>,
         artifacts: &mut Artifacts,
-    ) -> std::result::Result<(), Stop> {
+    ) -> std::result::Result<Vec<String>, Stop> {
         let mut feedback: Option<String> = None;
+        let mut repairs = 0;
         loop {
             let notes = self
                 .produce(brief, fragment, Some(PROTOTYPE), feedback.as_deref(), artifacts)?
                 .unwrap_or_default();
+            if notes.trim_start().to_lowercase().starts_with(NOTHING_TO_SHOW) {
+                self.note(notes.trim())?;
+                return Ok(Vec::new());
+            }
+            let written: Vec<String> = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            let mut flows = flow::load_all(brief.workdir)?;
+            flows.retain(|flow| {
+                written
+                    .iter()
+                    .any(|path| Path::new(path).file_stem().is_some_and(|stem| stem.to_string_lossy() == flow.name))
+            });
+            let recorded = self.record(environment, &flows, brief.workdir, PROPOSAL)?;
+            let broken = recorded
+                .iter()
+                .find_map(|(demo, failure)| failure.as_ref().map(|failure| (demo.flow.clone(), failure)));
+            if let Some((flow, failure)) = broken.filter(|_| repairs < COMPLETION_ATTEMPTS) {
+                repairs += 1;
+                self.note(&format!("the flow {flow} stopped at step {}; sending it back", failure.step))?;
+                feedback = Some(format!(
+                    "Ralph replayed the flow {flow} against the mock and it stopped at step {}, {}: {}. Fix the mock or the flow so the whole flow passes.",
+                    failure.step, failure.description, failure.message
+                ));
+                continue;
+            }
+            let demos: Vec<Demo> = recorded.into_iter().map(|(demo, _)| demo).collect();
             let mut screenshots: Vec<PathBuf> = std::fs::read_dir(brief.prototype_dir)?
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
                 .filter(|path| path.extension().and_then(|extension| extension.to_str()).is_some_and(is_image))
@@ -901,40 +998,35 @@ impl Worker<'_> {
             screenshots.sort();
             artifacts.insert(
                 PROTOTYPE.to_owned(),
-                format!("{}\n\nThe prototype's code is on the branch {branch}.", notes.trim()),
+                format!("{}\n\nThe mock's code is on the branch {branch}.", notes.trim()),
             );
+            let shown = if demos.is_empty() {
+                plural(screenshots.len(), "screenshot", "screenshots")
+            } else {
+                plural(demos.len(), "recording", "recordings")
+            };
             self.emit(Event::PrototypeBuilt {
                 phase: brief.phase.to_owned(),
                 branch: branch.to_owned(),
                 notes: notes.clone(),
-                screenshots: screenshots.clone(),
+                screenshots,
+                demos,
             })?;
             if !approve {
-                return Ok(());
+                return Ok(written);
             }
-            let mark = self.store.controls(self.id)?.len();
-            self.emit(Event::ApprovalRequested {
-                phase: brief.phase.to_owned(),
-                artifact: PROTOTYPE.to_owned(),
-                content: format!(
-                    "{}\n\nIt is on the branch `{branch}`, with {} to look at.",
-                    notes.trim(),
-                    plural(screenshots.len(), "screenshot", "screenshots")
-                ),
-            })?;
-            match self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? {
-                Control::Revise { feedback: text } => {
-                    self.emit(Event::RevisionRequested {
-                        phase: brief.phase.to_owned(),
-                        feedback: text.clone(),
-                    })?;
+            let content = format!("{}\n\nIt is on the branch `{branch}`, with {shown} to look at.", notes.trim());
+            match self.ask(brief.phase, PROTOTYPE, content)? {
+                Some(text) => {
                     feedback = Some(text);
+                    repairs = 0;
                 }
-                _ => {
-                    return Ok(self.emit(Event::Approved {
+                None => {
+                    self.emit(Event::Approved {
                         phase: brief.phase.to_owned(),
                         artifact: PROTOTYPE.to_owned(),
-                    })?);
+                    })?;
+                    return Ok(written);
                 }
             }
         }
@@ -1069,7 +1161,9 @@ impl Worker<'_> {
                 artifact: PULL_REQUEST.to_owned(),
                 content: listed.join("\n\n---\n\n"),
             })?;
-            match self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? {
+            match self.reply(mark, |control| {
+                matches!(control, Control::Approve | Control::Skip | Control::Revise { .. })
+            })? {
                 Control::Revise { feedback: text } => {
                     self.emit(Event::RevisionRequested {
                         phase: phase.to_owned(),
@@ -1077,6 +1171,7 @@ impl Worker<'_> {
                     })?;
                     feedback = Some(text);
                 }
+                Control::Skip => return self.note("not published: the branches are ready in this repository"),
                 _ => {
                     self.emit(Event::Approved {
                         phase: phase.to_owned(),
@@ -1279,14 +1374,19 @@ impl Worker<'_> {
                 differences: found,
             })?;
             let reviewing = checks.wait && verify.approve;
+            let demos = if verify.demo {
+                self.demo_phase(brief, checks.environment)?
+            } else {
+                Vec::new()
+            };
             let toured = if reviewing { self.tour(brief, verify, artifacts)? } else { None };
             if new.is_empty() && toured.is_none() {
                 return Ok(());
             }
             let report = compare::report(&sorted);
             let (artifact, content) = match &toured {
-                Some(toured) if new.is_empty() => (TOUR, toured.render(tour::NOTHING_DIFFERS)),
-                Some(toured) => (TOUR, toured.render(&report)),
+                Some(toured) if new.is_empty() => (TOUR, with_demo(&demos, toured.render(tour::NOTHING_DIFFERS))),
+                Some(toured) => (TOUR, with_demo(&demos, toured.render(&report))),
                 None => (DIFFERENCES, report.clone()),
             };
             let accept = |accepted: &mut Accepted| -> std::result::Result<(), Stop> {
@@ -1522,7 +1622,7 @@ impl Worker<'_> {
         Ok(replayed)
     }
 
-    fn demo_phase(&self, brief: &Brief<'_>, environment: Option<&EnvConfig>) -> std::result::Result<(), Stop> {
+    fn demo_phase(&self, brief: &Brief<'_>, environment: Option<&EnvConfig>) -> std::result::Result<Vec<Demo>, Stop> {
         let changed = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?;
         let is_changed = |flow: &Flow| {
             changed
@@ -1532,48 +1632,70 @@ impl Worker<'_> {
         let mut flows = flow::load_all(brief.workdir)?;
         flows.retain(|flow| flow.demo || is_changed(flow));
         if flows.is_empty() {
-            return self.note("skipped: the run added or changed no flows, and none is marked demo = true");
+            self.note("skipped: the run added or changed no flows, and none is marked demo = true")?;
+            return Ok(Vec::new());
+        }
+        let mut demos = Vec::new();
+        for (demo, failure) in self.record(environment, &flows, brief.workdir, DEMO)? {
+            demos.push(demo.clone());
+            self.emit(Event::DemoRecorded {
+                phase: brief.phase.to_owned(),
+                demo,
+                failure,
+            })?;
+        }
+        Ok(demos)
+    }
+
+    fn record(
+        &self,
+        environment: Option<&EnvConfig>,
+        flows: &[Flow],
+        workdir: &Path,
+        folder: &str,
+    ) -> std::result::Result<Vec<(Demo, Option<flow::StepFailure>)>, Stop> {
+        if flows.is_empty() {
+            return Ok(Vec::new());
         }
         let running = match environment {
-            Some(config) => Some(self.start_environment(config, CHANGE, brief.workdir)?),
+            Some(config) => Some(self.start_environment(config, CHANGE, workdir)?),
             None => None,
         };
         let target = flow::Target {
             url: running.as_ref().and_then(|running| running.url.as_deref()),
-            dir: brief.workdir,
+            dir: workdir,
             vars: running.as_ref().map(environment::Running::vars).unwrap_or_default(),
         };
-        for flow in &flows {
+        let mut recorded = Vec::new();
+        for flow in flows {
             if self.cancelled() {
                 return Err(Stop::Cancelled);
             }
-            let dir = self.store.artifact_path(self.id, DEMO).join(&flow.name);
+            let dir = self.store.artifact_path(self.id, folder).join(&flow.name);
+            let _ = std::fs::remove_dir_all(&dir);
             let recording = flow::record(flow, &target, &chrome::Installed, &dir);
             let video = match &recording.frames {
                 Some(frames) => {
                     let made = video::assemble(frames, &dir.join(format!("{}.mp4", flow.name)), video::ENCODER);
                     match &made {
-                        Ok(None) => self.note("no video: ffmpeg is not installed, so the demo has screenshots only")?,
-                        Err(problem) => self.note(&format!("no video: {problem}"))?,
+                        Ok(None) => self.note("no video file: ffmpeg is not installed; the recording still plays in the app")?,
+                        Err(problem) => self.note(&format!("no video file: {problem}"))?,
                         Ok(Some(_)) => {}
                     }
                     made.ok().flatten()
                 }
                 None => None,
             };
-            self.emit(Event::DemoRecorded {
-                phase: brief.phase.to_owned(),
-                demo: Demo {
-                    flow: flow.name.clone(),
-                    screenshots: recording.screenshots,
-                    transcript: recording.transcript,
-                    video,
-                    url: None,
-                },
-                failure: recording.replay.failure,
-            })?;
+            let demo = Demo {
+                flow: flow.name.clone(),
+                screenshots: recording.screenshots,
+                transcript: recording.transcript,
+                video,
+                url: None,
+            };
+            recorded.push((demo, recording.replay.failure));
         }
-        Ok(())
+        Ok(recorded)
     }
 
     fn start_environment(&self, config: &EnvConfig, name: &str, dir: &Path) -> std::result::Result<environment::Running, Stop> {
@@ -1685,6 +1807,17 @@ fn demo_plan(demos: &[Demo], upload: Option<&[String]>) -> Option<String> {
 
 fn is_image(extension: &str) -> bool {
     ["png", "jpg", "jpeg", "gif", "webp"].contains(&extension.to_lowercase().as_str())
+}
+
+fn with_demo(demos: &[Demo], tour: String) -> String {
+    if demos.is_empty() {
+        return tour;
+    }
+    let flows: Vec<String> = demos.iter().map(|demo| format!("- {}", demo.flow)).collect();
+    format!(
+        "## {DEMO_STOP}\n\nRecorded against the real code:\n\n{}\n\n{tour}",
+        flows.join("\n")
+    )
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {

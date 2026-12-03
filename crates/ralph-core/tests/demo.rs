@@ -10,7 +10,7 @@ use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::event::Event;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{RunState, Status};
-use ralph_core::testkit::{git, git_repo};
+use ralph_core::testkit::{classic_repo, git};
 
 const WAIT: Duration = Duration::from_secs(10);
 const PIPELINE: &str = r#"
@@ -27,7 +27,7 @@ const HELLO: &str = "[[step]]\nrun = \"echo hello\"\n";
 const SHOWN: &str = "demo = true\n\n[[step]]\nrun = \"echo always shown\"\n";
 
 fn repo_with(flows: &[(&str, &str)]) -> tempfile::TempDir {
-    let repo = git_repo();
+    let repo = classic_repo();
     fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
     fs::write(repo.path().join(".ralph/config.toml"), PIPELINE).unwrap();
     for (name, text) in flows {
@@ -112,7 +112,7 @@ fn a_flow_that_fails_while_being_recorded_does_not_fail_the_run() {
 
 #[test]
 fn the_default_pipeline_records_the_demo_after_verifying() {
-    let repo = git_repo();
+    let repo = classic_repo();
     let pipeline = Engine::open(repo.path()).pipeline().unwrap();
 
     let names: Vec<&str> = pipeline.phases.iter().map(|phase| phase.name.as_str()).collect();

@@ -119,6 +119,12 @@ pub fn changed_files(dir: &Path, base: &str, within: &str) -> Result<Vec<PathBuf
     Ok(tracked.lines().chain(untracked.lines()).map(PathBuf::from).collect())
 }
 
+pub fn take_from(dir: &Path, branch: &str, paths: &[String]) -> Result<()> {
+    let mut args = vec!["checkout", branch, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    git(dir, &args).map(drop)
+}
+
 pub fn add_detached_worktree(repo: &Path, path: &Path, commit: &str) -> Result<()> {
     let path = path.to_string_lossy();
     git(repo, &["worktree", "add", "--quiet", "--detach", &path, commit]).map(drop)

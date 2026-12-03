@@ -10,15 +10,6 @@ use crate::profile::Profile;
 
 const DEFAULT_CHECKS: [&str; 3] = ["format", "lint", "test"];
 const DEFAULT_ATTEMPTS: u32 = 3;
-const DESIGN_PARTS: [&str; 7] = [
-    "## Outcome",
-    "## Architecture",
-    "## Program design",
-    "## Alternatives",
-    "## Risks",
-    "## Test strategy",
-    "User interface:",
-];
 const DEFAULT_ROUNDS: u32 = 2;
 const DEFAULT_REMOTE: &str = "origin";
 pub const PULL_REQUEST: &str = "pull-request";
@@ -77,6 +68,12 @@ pub struct RawPhase {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tour: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slices: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demo: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub demo_upload: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
@@ -88,7 +85,12 @@ pub struct RawPhase {
 
 impl RawPhase {
     pub fn helpers(&self) -> impl Iterator<Item = &String> {
-        self.fix.iter().chain(self.triage.iter()).chain(self.tour.iter())
+        self.fix
+            .iter()
+            .chain(self.triage.iter())
+            .chain(self.tour.iter())
+            .chain(self.review.iter())
+            .chain(self.slices.iter())
     }
 }
 
@@ -117,6 +119,12 @@ impl Phase {
                 raw.prompt = Some(prompt.clone());
                 raw.approve = Some(*approve);
             }
+            PhaseKind::Plan(plan) => {
+                raw.prompt = Some(plan.prompt.clone());
+                raw.review = plan.review.clone();
+                raw.slices = Some(plan.slices.clone());
+                raw.approve = Some(plan.approve);
+            }
             PhaseKind::Gate(gate) => {
                 raw.commands = Some(gate.commands.clone());
                 raw.skip_missing = gate.skip_missing.then_some(true);
@@ -135,6 +143,7 @@ impl Phase {
                 raw.fix = verify.fix.clone();
                 raw.triage = verify.triage.clone();
                 raw.tour = verify.tour.clone();
+                raw.demo = verify.demo.then_some(true);
                 raw.approve = Some(verify.approve);
             }
             PhaseKind::Demo => {}
@@ -181,6 +190,7 @@ pub enum PhaseKind {
         prompt: String,
         approve: bool,
     },
+    Plan(Plan),
     Gate(Gate),
     Review {
         prompt: String,
@@ -201,6 +211,17 @@ pub struct Verify {
     pub triage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tour: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub demo: bool,
+    pub approve: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    pub slices: String,
     pub approve: bool,
 }
 
@@ -232,6 +253,7 @@ impl PhaseKind {
             PhaseKind::Ask { .. } => "ask",
             PhaseKind::Slices { .. } => "slices",
             PhaseKind::Prototype { .. } => "prototype",
+            PhaseKind::Plan(_) => "plan",
             PhaseKind::Gate(_) => "gate",
             PhaseKind::Review { .. } => "review",
             PhaseKind::Verify(_) => "verify",
@@ -380,6 +402,25 @@ impl Pipeline {
                         approve: phase.approve.unwrap_or(true),
                     }
                 }
+                "plan" => {
+                    let prompt = fragment("a plan")?;
+                    let slices = phase.slices.clone().unwrap_or_else(|| SLICES.to_owned());
+                    let named = [Some(&slices), phase.review.as_ref()];
+                    if let Some(missing) = named.into_iter().flatten().find(|fragment| !fragments.contains(fragment)) {
+                        return Err(invalid(format!("step {name:?}: there is no fragment named {missing:?}")));
+                    }
+                    if !artifacts.insert(SLICES.to_owned()) || !artifacts.insert(DESIGN.to_owned()) {
+                        return Err(invalid(format!(
+                            "step {name:?}: an earlier step already writes the design or plans the slices"
+                        )));
+                    }
+                    PhaseKind::Plan(Plan {
+                        prompt,
+                        review: phase.review.clone(),
+                        slices,
+                        approve: phase.approve.unwrap_or(true),
+                    })
+                }
                 "review" => {
                     let prompt = fragment("a review")?;
                     let fix = phase.fix.clone().ok_or_else(|| {
@@ -414,6 +455,7 @@ impl Pipeline {
                         fix: phase.fix.clone(),
                         triage: phase.triage.clone(),
                         tour: phase.tour.clone(),
+                        demo: phase.demo.unwrap_or(false),
                         approve: phase.approve.unwrap_or(true),
                     })
                 }
@@ -445,7 +487,7 @@ impl Pipeline {
                 }
                 other => {
                     return Err(invalid(format!(
-                        "step {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"slices\", \"gate\", \"review\", \"verify\", \"demo\" or \"publish\")"
+                        "step {name:?}: unknown kind {other:?} (use \"agent\", \"ask\", \"prototype\", \"plan\", \"slices\", \"gate\", \"review\", \"verify\", \"demo\" or \"publish\")"
                     )));
                 }
             };
@@ -461,7 +503,7 @@ impl Pipeline {
                 }
                 if !artifacts.contains(SLICES) {
                     return Err(invalid(format!(
-                        "step {name:?}: a step that repeats for each slice needs a slices step before it"
+                        "step {name:?}: a step that repeats for each slice needs a plan or slices step before it"
                     )));
                 }
                 if phases.iter().any(|earlier: &Phase| earlier.per_slice) && phases.last().is_some_and(|last| !last.per_slice) {
@@ -487,29 +529,21 @@ impl Pipeline {
         };
         Self {
             phases: vec![
-                phase("clarify", PhaseKind::Ask { prompt: "clarify".into() }),
                 phase(
-                    "design",
-                    PhaseKind::Agent {
-                        prompt: "design".into(),
-                        produces: Some("design".into()),
-                        requires: DESIGN_PARTS.map(str::to_owned).to_vec(),
-                        approve: true,
-                    },
-                ),
-                phase(
-                    "prototype",
+                    "proposal",
                     PhaseKind::Prototype {
-                        prompt: "prototype".into(),
+                        prompt: "proposal".into(),
                         approve: true,
                     },
                 ),
                 phase(
-                    "slices",
-                    PhaseKind::Slices {
-                        prompt: "slices".into(),
+                    "plan",
+                    PhaseKind::Plan(Plan {
+                        prompt: "plan".into(),
+                        review: Some("plan-review".into()),
+                        slices: SLICES.into(),
                         approve: true,
-                    },
+                    }),
                 ),
                 phase(
                     "tests",
@@ -571,16 +605,16 @@ impl Pipeline {
                     }),
                 ),
                 phase(
-                    "verify",
+                    "result",
                     PhaseKind::Verify(Verify {
                         fix: Some("fix-flow".into()),
                         attempts: DEFAULT_ATTEMPTS,
                         triage: Some("triage".into()),
                         tour: Some("tour".into()),
+                        demo: true,
                         approve: true,
                     }),
                 ),
-                phase("demo", PhaseKind::Demo),
                 phase(
                     "publish",
                     PhaseKind::Publish(Publish {
@@ -612,7 +646,21 @@ impl Pipeline {
                     }
                     PhaseKind::Ask { .. } => "Asks you about anything it can't work out, then waits for your answers.".to_owned(),
                     PhaseKind::Prototype { approve, .. } => {
-                        format!("Builds a prototype when the design has a user interface.{}", waits(*approve))
+                        format!(
+                            "Mocks the change quickly and records it, so you can see it before any real code is written.{}",
+                            waits(*approve)
+                        )
+                    }
+                    PhaseKind::Plan(plan) => {
+                        let reviewed = if plan.review.is_some() {
+                            ", has it reviewed for code quality,"
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "Writes the plan for the code{reviewed} and splits it into small pull requests.{}",
+                            waits(plan.approve)
+                        )
                     }
                     PhaseKind::Slices { approve, .. } => {
                         format!("Splits the work into slices, one pull request each.{}", waits(*approve))
@@ -635,6 +683,7 @@ impl Pipeline {
                         } else {
                             String::new()
                         };
+                        let records = if verify.demo { " Records the demo." } else { "" };
                         let differs = match (verify.approve, verify.tour.is_some()) {
                             (true, true) => {
                                 " Then walks you through the code changes and what changed on screen, and waits for your approval."
@@ -642,7 +691,7 @@ impl Pipeline {
                             (true, false) => " Waits for your approval of anything that differs.",
                             (false, _) => "",
                         };
-                        format!("Starts your app and replays every flow, with the change and without it.{fixes}{differs}")
+                        format!("Starts your app and replays every flow, with the change and without it.{fixes}{records}{differs}")
                     }
                     PhaseKind::Gate(gate) => {
                         let expects = if gate.expect == Expect::Fail {

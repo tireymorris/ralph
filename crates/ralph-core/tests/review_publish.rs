@@ -158,6 +158,24 @@ fn nothing_is_pushed_until_the_pull_request_is_approved() {
 }
 
 #[test]
+fn declining_to_publish_finishes_the_run_with_nothing_pushed() {
+    let repo = git_repo();
+    let origin = with_origin(repo.path());
+    configure(repo.path(), &publish_config(r#"["false"]"#));
+    let runner = MockRunner::with_lines(["x"]).touching("thing.txt").committing();
+    let engine = engine(repo.path(), &runner);
+    let run = start(&engine);
+    engine.wait_until_settled(&run, WAIT).unwrap();
+
+    engine.dispatch(Command::Decline { run: run.clone() }).unwrap();
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert!(state.pull_requests.is_empty());
+    assert_eq!(git(origin.path(), &["branch", "--list", &format!("ralph/{run}")]), "");
+}
+
+#[test]
 fn a_run_with_nowhere_to_publish_or_nothing_to_publish_just_finishes() {
     let cases: [(bool, &str); 2] = [(false, "no remote named origin"), (true, "no commits to publish")];
     for (has_origin, reason) in cases {

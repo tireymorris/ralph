@@ -127,6 +127,7 @@ impl MockRunner {
         in_turn.or(self.artifacts.get(name)).cloned().unwrap_or_else(|| match name {
             "design" => MOCK_DESIGN.to_owned(),
             "slices" => MOCK_SLICES.to_owned(),
+            "plan-review" => String::new(),
             _ => format!("mock {name}\n"),
         })
     }

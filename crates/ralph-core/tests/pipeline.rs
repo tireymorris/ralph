@@ -56,7 +56,7 @@ fn phases_started(events: &[Event]) -> Vec<&str> {
 }
 
 #[test]
-fn without_config_a_run_goes_from_questions_to_checked_code() {
+fn without_config_a_run_goes_from_a_proposal_to_a_checked_result() {
     let repo = git_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
 
@@ -66,18 +66,15 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
     assert_eq!(
         phases,
         [
-            "clarify",
-            "design",
-            "prototype",
-            "slices",
+            "proposal",
+            "plan",
             "tests",
             "red",
             "implement",
             "checks",
             "review",
             "recheck",
-            "verify",
-            "demo",
+            "result",
             "publish"
         ]
     );
@@ -85,18 +82,15 @@ fn without_config_a_run_goes_from_questions_to_checked_code() {
     assert_eq!(
         phases_started(&events),
         [
-            "clarify",
-            "design",
-            "prototype",
-            "slices",
+            "proposal",
+            "plan",
             "tests",
             "red",
             "implement",
             "checks",
             "review",
             "recheck",
-            "verify",
-            "demo",
+            "result",
             "publish"
         ]
     );

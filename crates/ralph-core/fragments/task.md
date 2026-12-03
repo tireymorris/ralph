@@ -13,10 +13,10 @@ Follow this design. If you find it is wrong, do what is right and say what you c
 
 {{ artifacts.design }}
 {% endif %}
-{%- if artifacts.prototype is defined and phase != "prototype" %}
-## Approved prototype
+{%- if artifacts.prototype is defined and phase != "prototype" and phase != "proposal" %}
+## Approved proposal
 
-A throwaway prototype of the user interface was approved. Build the real thing to look and behave the same, with real data and proper tests. Read the prototype's code for reference, but do not merge it or copy it wholesale: it took shortcuts.
+A quick mock of this change was shown and approved. Build the real thing to look and behave the same, with real data and proper tests. Read the mock's code for reference, but do not merge it or copy it wholesale: it took shortcuts. If the notes name a flow in `.ralph/flows`, it is the acceptance test: the real code must make it pass, and you may change the flow only where the mock's markup had to change.
 
 {{ artifacts.prototype }}
 {% endif %}

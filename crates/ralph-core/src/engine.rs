@@ -124,6 +124,10 @@ impl Engine {
                 self.reply_to_approval(&run, Control::Approve)?;
                 Ok(Outcome::Approved { run })
             }
+            Command::Decline { run } => {
+                self.reply_to_approval(&run, Control::Skip)?;
+                Ok(Outcome::Declined { run })
+            }
             Command::Revise { run, feedback } => {
                 let feedback = feedback.trim().to_owned();
                 if feedback.is_empty() {
