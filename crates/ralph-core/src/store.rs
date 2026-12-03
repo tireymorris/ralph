@@ -10,9 +10,11 @@ use crate::error::{Error, Result};
 use crate::event::{Control, Event, Record};
 use crate::id::RunId;
 use crate::state::{RunState, RunSummary};
+use crate::timing::{self, Report, Span};
 
 const EVENTS_FILE: &str = "events.ndjson";
 const CONTROL_FILE: &str = "control.ndjson";
+const TIMINGS_FILE: &str = "timings.ndjson";
 const WORKER_FILE: &str = "worker.lock";
 const ID_ATTEMPTS: u32 = 16;
 
@@ -66,6 +68,18 @@ impl RunStore {
             record.seq = seq as u64;
         }
         Ok(records.split_off((from_seq as usize).min(records.len())))
+    }
+
+    pub fn record_span(&self, id: &RunId, span: &Span) -> Result<()> {
+        append_line(&self.run_dir(id).join(TIMINGS_FILE), span)
+    }
+
+    pub fn spans(&self, id: &RunId) -> Result<Vec<Span>> {
+        read_lines(&self.existing_run_dir(id)?.join(TIMINGS_FILE))
+    }
+
+    pub fn timings(&self, id: &RunId) -> Result<Report> {
+        Ok(timing::report(&self.events(id, 0)?, &self.spans(id)?))
     }
 
     pub fn state(&self, id: &RunId) -> Result<RunState> {
@@ -151,7 +165,7 @@ pub fn worktree_dir(repo: &Path, id: &RunId) -> PathBuf {
     state_dir(repo).join("worktrees").join(id.as_str())
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::config::RepoConfig;
 use crate::process;
+use crate::timing::Usage;
 
 pub const MOCK_PLAN: &str = "## Approach\nmock approach\n\n## Risks\nnone\n\n## Tests\nmock tests\n";
 pub const MOCK_SLICES: &str = "[[slice]]\nname = \"Mock slice\"\noutcome = \"The mock outcome.\"\ntests = [\"a mock behaviour\"]\n";
@@ -43,6 +44,7 @@ pub struct RunContext<'a> {
     pub artifact: Option<&'a Path>,
     pub emit: &'a mut dyn FnMut(String),
     pub cancelled: &'a mut dyn FnMut() -> bool,
+    pub usage: &'a mut dyn FnMut(Usage),
 }
 
 pub trait Runner: Send + Sync {
@@ -287,7 +289,7 @@ impl Runner for ProcessRunner {
             match lines.recv_timeout(POLL) {
                 Ok(line) => match self.format {
                     OutputFormat::Text => (ctx.emit)(line),
-                    OutputFormat::ClaudeStreamJson => read_claude_line(&line, ctx.emit, &mut reported),
+                    OutputFormat::ClaudeStreamJson => read_claude_line(&line, ctx.emit, ctx.usage, &mut reported),
                 },
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -312,13 +314,25 @@ impl Runner for ProcessRunner {
     }
 }
 
-fn read_claude_line(line: &str, emit: &mut dyn FnMut(String), failure: &mut Option<String>) {
+fn read_claude_line(line: &str, emit: &mut dyn FnMut(String), usage: &mut dyn FnMut(Usage), failure: &mut Option<String>) {
     let Ok(message) = serde_json::from_str::<Value>(line) else {
         if !line.trim().is_empty() {
             emit(line.to_owned());
         }
         return;
     };
+    if message["type"].as_str() == Some("result") {
+        let number = |value: &Value| value.as_u64().unwrap_or(0);
+        let tokens = &message["usage"];
+        usage(Usage {
+            turns: number(&message["num_turns"]),
+            input_tokens: number(&tokens["input_tokens"]) + number(&tokens["cache_creation_input_tokens"]),
+            cached_tokens: number(&tokens["cache_read_input_tokens"]),
+            output_tokens: number(&tokens["output_tokens"]),
+            cost_usd: message["total_cost_usd"].as_f64().unwrap_or(0.0),
+            api_ms: number(&message["duration_api_ms"]),
+        });
+    }
     match message["type"].as_str() {
         Some("assistant") => {
             for block in message["message"]["content"].as_array().into_iter().flatten() {

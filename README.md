@@ -56,6 +56,14 @@ Each run is a detached process with its own git worktree and branch (`ralph/<id>
 | `result` | The app is started and every flow in `.ralph/flows` is replayed before and after the change, and the demo flows are recorded on both. You get the demo before and after, side by side, and a **tour** of the code, each stop with the real diff, ending with what changed on screen. |
 | `publish` | You approve the titles and descriptions and Ralph pushes each slice branch and opens one stacked draft pull request per slice, the last with the demo from before and after the change, or you decline and it finishes without publishing. |
 
+**Where the time goes.** Every run times what it does: each agent, check, start of the app, flow replay, video and upload, and each wait for your approval. When a run ends it says so in the activity log (`took 9m 12s of work and 3m 40s waiting for you: proposal 4m 01s, plan 2m 58s, ...`). For the whole picture, in the repository:
+
+```bash
+ralph --timings          # the newest change; `ralph --timings <id>` for another, `ralph --timings all` for one line each
+```
+
+That prints one row per step, split into agents, checks, environment, flows, video and publishing, with what is left over as Other (Ralph's own git and file work) and the time spent waiting for you kept apart. Below it, each agent with its runs, turns, cost and tokens (Claude Code reports these; other runners show time only) and the tool calls it waited longest after, then the slowest single pieces of work. The time after a tool call runs until the agent's next line of output, so it includes the model reading the result. The raw numbers are one JSON object per line in `.ralph/state/runs/<id>/timings.ndjson`, next to `events.ndjson`.
+
 Every slice is its own branch stacked on the one before. With **Run without stopping for my approval** ticked, Ralph approves everything except publishing, and fails the change if a possible regression remains.
 
 ## Customizing

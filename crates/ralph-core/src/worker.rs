@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
@@ -27,6 +27,7 @@ use crate::slice::{self, Slice};
 use crate::state::{Demo, Kind, SliceStatus};
 use crate::store::{self, RunStore};
 use crate::testing::{self, Scope, TestRunner};
+use crate::timing::{self, Span, Usage, Work};
 use crate::tour;
 use crate::video;
 use crate::workspace::{Setup, Workspace};
@@ -96,6 +97,22 @@ struct Worker<'a> {
     id: &'a RunId,
     runner: &'a dyn Runner,
     cancel_seen: Cell<bool>,
+    phase: RefCell<String>,
+    slice: Cell<Option<u32>>,
+}
+
+struct Clock {
+    start_ms: u64,
+    started: Instant,
+}
+
+impl Clock {
+    fn start() -> Self {
+        Self {
+            start_ms: store::now_ms(),
+            started: Instant::now(),
+        }
+    }
 }
 
 pub fn run(workspace: &Workspace, id: &RunId, runner: &dyn Runner) -> Result<()> {
@@ -105,6 +122,8 @@ pub fn run(workspace: &Workspace, id: &RunId, runner: &dyn Runner) -> Result<()>
         id,
         runner,
         cancel_seen: Cell::new(false),
+        phase: RefCell::new(timing::START.to_owned()),
+        slice: Cell::new(None),
     };
     let alive = worker.store.hold(id);
     let terminal = match worker.execute() {
@@ -113,6 +132,7 @@ pub fn run(workspace: &Workspace, id: &RunId, runner: &dyn Runner) -> Result<()>
         Err(Stop::Failed(error)) => Event::RunFailed { error },
     };
     worker.clean_up();
+    worker.sum_up();
     let ended = worker.store.append(id, terminal);
     drop(alive);
     worker.store.release(id);
@@ -307,7 +327,9 @@ impl Worker<'_> {
                 let workdir = store::worktree_dir(&self.workspace.repo, self.id);
                 let branch = format!("ralph/{}", self.id);
                 let base = git::head(&self.workspace.repo)?;
-                git::add_worktree(&self.workspace.repo, &workdir, &branch)?;
+                self.timed(Work::Environment, "add the worktree", || {
+                    git::add_worktree(&self.workspace.repo, &workdir, &branch)
+                })?;
                 copy_flows(&self.workspace.repo, &workdir).map_err(|error| Stop::Failed(format!("could not copy the flows: {error}")))?;
                 copy_scripts(&self.workspace.repo, &workdir)
                     .map_err(|error| Stop::Failed(format!("could not copy the scripts: {error}")))?;
@@ -434,6 +456,7 @@ impl Worker<'_> {
             phase: SETUP.to_owned(),
             kind: SETUP.to_owned(),
         })?;
+        self.enter(SETUP);
         let path = self.artifact_file(ENVIRONMENT_FILE);
         let current = session
             .environment
@@ -449,7 +472,7 @@ impl Worker<'_> {
                 "artifact_path": path,
                 "feedback": feedback,
             });
-            self.run_agent(&session.fragments.render(SETUP, &context)?, &session.workdir, Some(&path))?;
+            self.run_agent(SETUP, &session.fragments.render(SETUP, &context)?, &session.workdir, Some(&path))?;
             let working = match self.try_environment(session, &path)? {
                 Ok(working) => working,
                 Err(problem) if tries == SETUP_ATTEMPTS => {
@@ -647,9 +670,10 @@ impl Worker<'_> {
                 }
             };
             self.note(&format!("trying the {name} check: {run}"))?;
-            let started = Instant::now();
+            let clock = Clock::start();
             let tried = try_command(&run, &session.workdir, &session.base)?;
-            let took = started.elapsed().as_secs();
+            let took = clock.started.elapsed().as_secs();
+            self.spent(Work::Check, &format!("try {name}"), &clock, tried.is_ok(), None);
             if let Err(said) = tried {
                 replayed = Err(Stop::Failed(format!(
                     "The {name} check, `{run}`, fails on a fresh worktree with nothing changed {said}\n\nWrite a `{name}` command under `[commands]` that passes here, or `{name} = \"\"` if this repository has no such check."
@@ -734,7 +758,10 @@ impl Worker<'_> {
                 let test = test.to_string_lossy().into_owned();
                 let command = runner.command(std::slice::from_ref(&test), &|file| dir.join(file).exists());
                 self.note(&format!("trying {} on one test file: {command}", runner.name))?;
-                match try_command(&command, dir, &session.base)? {
+                let clock = Clock::start();
+                let tried = try_command(&command, dir, &session.base)?;
+                self.spent(Work::Check, &format!("try {}", runner.name), &clock, tried.is_ok(), None);
+                match tried {
                     Ok(()) => {
                         failed = None;
                         ran.push((runner.clone(), test));
@@ -805,6 +832,7 @@ impl Worker<'_> {
                 name: slice.name.clone(),
                 branch,
             })?;
+            self.slice.set(Some(index));
             loop {
                 for phase in phases {
                     self.run_phase(session, phase, Some(&turn))?;
@@ -843,6 +871,7 @@ impl Worker<'_> {
                 base: turn.base,
                 published: false,
             });
+            self.slice.set(None);
             self.emit(Event::SliceCompleted { index })?;
         }
         Ok(())
@@ -856,6 +885,7 @@ impl Worker<'_> {
             phase: phase.name.to_owned(),
             kind: phase.kind.label().to_owned(),
         })?;
+        self.enter(phase.name);
         let auto = session.auto;
         let brief = Brief {
             prompt: &session.prompt,
@@ -899,9 +929,11 @@ impl Worker<'_> {
         if !matches!(phase.kind, PhaseKind::Gate(_)) {
             session.changed = git::snapshot(&session.workdir)? != before;
         }
-        Ok(self.emit(Event::PhaseCompleted {
+        self.emit(Event::PhaseCompleted {
             phase: phase.name.to_owned(),
-        })?)
+        })?;
+        self.enter(timing::BETWEEN);
+        Ok(())
     }
 
     fn produce(
@@ -914,7 +946,12 @@ impl Worker<'_> {
     ) -> std::result::Result<Option<String>, Stop> {
         let path = artifact.map(|name| self.artifact_file(name));
         let context = brief.context(artifacts, path.as_deref(), feedback, None);
-        self.run_agent(&brief.fragments.render(fragment, &context)?, brief.workdir, path.as_deref())?;
+        self.run_agent(
+            fragment,
+            &brief.fragments.render(fragment, &context)?,
+            brief.workdir,
+            path.as_deref(),
+        )?;
         let (Some(name), Some(path)) = (artifact, path) else {
             return Ok(None);
         };
@@ -933,6 +970,10 @@ impl Worker<'_> {
     }
 
     fn reply(&self, mark: usize, wanted: fn(&Control) -> bool) -> std::result::Result<Control, Stop> {
+        self.timed(Work::Wait, "your reply", || self.heard(mark, wanted))
+    }
+
+    fn heard(&self, mark: usize, wanted: fn(&Control) -> bool) -> std::result::Result<Control, Stop> {
         loop {
             if self.cancelled() || !self.store.has_run(self.id) {
                 return Err(Stop::Cancelled);
@@ -948,7 +989,7 @@ impl Worker<'_> {
         Ok(self.emit(Event::Output { text: text.to_owned() })?)
     }
 
-    fn run_agent(&self, prompt: &str, workdir: &Path, artifact: Option<&Path>) -> std::result::Result<(), Stop> {
+    fn run_agent(&self, step: &str, prompt: &str, workdir: &Path, artifact: Option<&Path>) -> std::result::Result<(), Stop> {
         loop {
             let heard = self.steers();
             let prompt = with_notes(prompt, &self.store.state(self.id)?.notes);
@@ -956,13 +997,19 @@ impl Worker<'_> {
                 let _ = self.store.append(self.id, Event::Output { text });
             };
             let mut interrupted = || self.cancelled() || self.steers() > heard;
+            let mut used = None;
+            let mut usage = |spent: Usage| used = Some(spent);
             let mut context = RunContext {
                 workdir,
                 artifact,
                 emit: &mut emit,
                 cancelled: &mut interrupted,
+                usage: &mut usage,
             };
-            match self.runner.run(&prompt, &mut context) {
+            let clock = Clock::start();
+            let ran = self.runner.run(&prompt, &mut context);
+            self.spent(Work::Agent, step, &clock, ran.is_ok(), used);
+            match ran {
                 Ok(()) => return Ok(()),
                 Err(RunnerError::Failed(error)) => return Err(Stop::Failed(error)),
                 Err(RunnerError::Cancelled) if self.cancel_seen.get() => return Err(Stop::Cancelled),
@@ -1124,7 +1171,8 @@ impl Worker<'_> {
                     .any(|path| Path::new(path).file_stem().is_some_and(|stem| stem.to_string_lossy() == flow.name))
             });
             if let (Some(running), Some(config)) = (&running, environment) {
-                running.seed(config).map_err(Stop::Failed)?;
+                self.timed(Work::Environment, "seed", || running.seed(config))
+                    .map_err(Stop::Failed)?;
             }
             let recorded = self.record_on(running.as_ref(), &flows, PROTOTYPE, brief.workdir)?;
             let broken = recorded
@@ -1211,7 +1259,12 @@ impl Worker<'_> {
             }
             artifacts.insert(brief.phase.to_owned(), content);
             let context = brief.context(artifacts, None, None, None);
-            self.run_agent(&brief.fragments.render(ADDRESS_REVIEW, &context)?, brief.workdir, None)?;
+            self.run_agent(
+                ADDRESS_REVIEW,
+                &brief.fragments.render(ADDRESS_REVIEW, &context)?,
+                brief.workdir,
+                None,
+            )?;
         }
         self.note("review rounds used up; the last fixes were not reviewed again")
     }
@@ -1242,7 +1295,7 @@ impl Worker<'_> {
         };
 
         if stack.is_empty() && published {
-            git::push(brief.workdir, remote, brief.branch)?;
+            self.timed(Work::Publish, "push", || git::push(brief.workdir, remote, brief.branch))?;
             return self.note(&format!("pushed {} to {remote}; its pull request is already open", brief.branch));
         }
         if !stack.is_empty() && stack.iter().all(|built| built.published) {
@@ -1341,7 +1394,7 @@ impl Worker<'_> {
             let body_file = self.artifact_file(&format!("{}-body", target.artifact));
             let demo = shown.as_deref().filter(|_| position + 1 == targets.len()).unwrap_or_default();
             std::fs::write(&body_file, format!("{body}\n{demo}"))?;
-            git::push(brief.workdir, remote, target.branch)?;
+            self.timed(Work::Publish, "push", || git::push(brief.workdir, remote, target.branch))?;
             self.note(&format!("pushed {} to {remote}", target.branch))?;
             let fill = |arg: &String| {
                 arg.replace("{title}", title)
@@ -1349,12 +1402,14 @@ impl Worker<'_> {
                     .replace("{branch}", target.branch)
                     .replace("{base}", target.into)
             };
-            let ran = Command::new(program)
-                .args(args.iter().map(fill))
-                .current_dir(brief.workdir)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|error| Stop::Failed(format!("{phase}: could not start {program}: {error}")))?;
+            let opened = self.timed(Work::Publish, "open the pull request", || {
+                Command::new(program)
+                    .args(args.iter().map(fill))
+                    .current_dir(brief.workdir)
+                    .stdin(Stdio::null())
+                    .output()
+            });
+            let ran = opened.map_err(|error| Stop::Failed(format!("{phase}: could not start {program}: {error}")))?;
             let output = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
             log.push_str(&output);
             std::fs::write(self.store.artifact_path(self.id, "publish.log"), &log)?;
@@ -1404,11 +1459,13 @@ impl Worker<'_> {
         };
         if let (Some(file), Some((program, args))) = (demo.shareable(), upload.and_then(<[String]>::split_first)) {
             let place = file.to_string_lossy();
-            let ran = Command::new(program)
-                .args(args.iter().map(|arg| arg.replace("{file}", &place)))
-                .current_dir(workdir)
-                .stdin(Stdio::null())
-                .output();
+            let ran = self.timed(Work::Publish, &format!("upload the demo of {named}"), || {
+                Command::new(program)
+                    .args(args.iter().map(|arg| arg.replace("{file}", &place)))
+                    .current_dir(workdir)
+                    .stdin(Stdio::null())
+                    .output()
+            });
             let printed = ran
                 .as_ref()
                 .map(|ran| String::from_utf8_lossy(&ran.stdout).into_owned())
@@ -1458,7 +1515,7 @@ impl Worker<'_> {
                 attempts: ATTEMPTS,
             })?;
             let context = brief.context(artifacts, None, None, Some(&failure));
-            self.run_agent(&brief.fragments.render(fix, &context)?, brief.workdir, None)?;
+            self.run_agent(fix, &brief.fragments.render(fix, &context)?, brief.workdir, None)?;
         }
     }
 
@@ -1587,7 +1644,7 @@ impl Worker<'_> {
                 None
             };
             let context = brief.context(artifacts, None, feedback.as_deref(), None);
-            self.run_agent(&brief.fragments.render(FIX_FLOW, &context)?, brief.workdir, None)?;
+            self.run_agent(FIX_FLOW, &brief.fragments.render(FIX_FLOW, &context)?, brief.workdir, None)?;
         }
     }
 
@@ -1621,7 +1678,7 @@ impl Worker<'_> {
                 })?);
             };
             let context = brief.context(artifacts, None, Some(&feedback), None);
-            self.run_agent(&brief.fragments.render(FIX_FLOW, &context)?, brief.workdir, None)?;
+            self.run_agent(FIX_FLOW, &brief.fragments.render(FIX_FLOW, &context)?, brief.workdir, None)?;
         }
         Ok(())
     }
@@ -1733,11 +1790,14 @@ impl Worker<'_> {
             if self.cancelled() {
                 return Err(Stop::Cancelled);
             }
+            let clock = Clock::start();
             let mut replay = if name == CHANGE {
                 flow::replay(flow, &target, &chrome::Installed)
             } else {
                 flow::replay_past_failures(flow, &target, &chrome::Installed)
             };
+            let what = format!("replay {} on the {name}", flow.name);
+            self.spent(Work::Flow, &what, &clock, replay.failure.is_none(), None);
             let saved = self.store.artifact_path(self.id, "flows").join(name).join(&flow.name);
             std::fs::create_dir_all(&saved)?;
             for snapshot in &mut replay.snapshots {
@@ -1839,10 +1899,14 @@ impl Worker<'_> {
             }
             let dir = self.store.artifact_path(self.id, folder).join(&flow.name);
             let _ = std::fs::remove_dir_all(&dir);
+            let clock = Clock::start();
             let recording = flow::record(flow, &target, &chrome::Installed, &dir);
+            let what = format!("record {} for the {folder}", flow.name);
+            self.spent(Work::Flow, &what, &clock, recording.replay.failure.is_none(), None);
             let video = match &recording.frames {
                 Some(frames) => {
-                    let made = video::assemble(frames, &dir.join(format!("{}.mp4", flow.name)), video::ENCODER);
+                    let file = dir.join(format!("{}.mp4", flow.name));
+                    let made = self.timed(Work::Video, &flow.name, || video::assemble(frames, &file, video::ENCODER));
                     match &made {
                         Ok(None) => self.note("no video file: ffmpeg is not installed; the recording still plays in the app")?,
                         Err(problem) => self.note(&format!("no video file: {problem}"))?,
@@ -1896,7 +1960,10 @@ impl Worker<'_> {
         let step = format!("start the {name} environment");
         self.repairing(&Repair::of(brief), config, &step, dir, || {
             self.note(&format!("starting the {name} environment: {}", config.up))?;
-            let running = environment::start(config, name, dir, &log, &mut || self.cancelled());
+            let what = format!("start the {name} environment");
+            let running = self.timed(Work::Environment, &what, || {
+                environment::start(config, name, dir, &log, &mut || self.cancelled())
+            });
             if self.cancelled() {
                 return Err(Stop::Cancelled);
             }
@@ -1950,11 +2017,24 @@ impl Worker<'_> {
                 "problem": problem,
                 "environment": toml::to_string(config).unwrap_or_default(),
             });
-            self.run_agent(&repair.fragments.render(FIX_ENVIRONMENT, &context)?, repair.workdir, None)?;
+            self.run_agent(
+                FIX_ENVIRONMENT,
+                &repair.fragments.render(FIX_ENVIRONMENT, &context)?,
+                repair.workdir,
+                None,
+            )?;
         }
     }
 
     fn shell_step(&self, command: &str, dir: &Path, log: &str) -> std::result::Result<std::result::Result<(), String>, Stop> {
+        let clock = Clock::start();
+        let ran = self.shell(command, dir, log);
+        let ok = matches!(ran, Ok(Ok(())));
+        self.spent(Work::Environment, log.trim_end_matches(".log"), &clock, ok, None);
+        ran
+    }
+
+    fn shell(&self, command: &str, dir: &Path, log: &str) -> std::result::Result<std::result::Result<(), String>, Stop> {
         let log = self.store.artifact_path(self.id, log);
         let output = File::create(&log)?;
         let mut shell = Command::new("sh");
@@ -2008,7 +2088,42 @@ impl Worker<'_> {
         let mut shell = Command::new("sh");
         shell.arg("-c").arg(command).current_dir(dir);
         shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
-        shell.status().map(drop)
+        self.timed(Work::Environment, log.trim_end_matches(".log"), || shell.status().map(drop))
+    }
+
+    fn enter(&self, phase: &str) {
+        self.phase.replace(phase.to_owned());
+    }
+
+    fn timed<T, E>(&self, work: Work, name: &str, run: impl FnOnce() -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+        let clock = Clock::start();
+        let ran = run();
+        self.spent(work, name, &clock, ran.is_ok(), None);
+        ran
+    }
+
+    fn spent(&self, work: Work, name: &str, clock: &Clock, ok: bool, usage: Option<Usage>) {
+        let phase = self.phase.borrow().clone();
+        let outside = phase == timing::START || phase == timing::BETWEEN;
+        let span = Span {
+            work,
+            name: name.to_owned(),
+            slice: self.slice.get().filter(|_| !outside),
+            phase,
+            start_ms: clock.start_ms,
+            took_ms: clock.started.elapsed().as_millis() as u64,
+            ok,
+            usage,
+        };
+        let _ = self.store.record_span(self.id, &span);
+    }
+
+    fn sum_up(&self) {
+        if let Ok(report) = self.store.timings(self.id)
+            && !report.is_empty()
+        {
+            let _ = self.note(&report.headline());
+        }
     }
 
     fn run_checks(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<Option<Failure>, Stop> {
@@ -2155,7 +2270,7 @@ impl Worker<'_> {
         self.note("finding the tests that exercise this change")?;
         let prompt = brief.fragments.render(MAP_TESTS, &context)?;
         self.reading(brief.workdir, "the agent finding tests", || {
-            self.run_agent(&prompt, brief.workdir, Some(&path))
+            self.run_agent(MAP_TESTS, &prompt, brief.workdir, Some(&path))
         })?;
         let written = std::fs::read_to_string(&path).unwrap_or_default();
         let (mut tests, mut reasons, mut refused) = (Vec::new(), Vec::new(), Vec::new());
@@ -2206,21 +2321,24 @@ impl Worker<'_> {
         process::in_own_group(&mut shell);
         let mut child = shell.spawn()?;
         let limit = Duration::from_secs(brief.profile.check_timeout_secs);
-        let started = Instant::now();
+        let clock = Clock::start();
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break Some(status);
             }
             if self.cancelled() {
                 process::stop_group(&mut child);
+                self.spent(Work::Check, name, &clock, false, None);
                 return Err(Stop::Cancelled);
             }
-            if started.elapsed() >= limit {
+            if clock.started.elapsed() >= limit {
                 process::stop_group(&mut child);
                 break None;
             }
             std::thread::sleep(CHECK_POLL);
         };
+        let expected = status.is_some_and(|status| status.success() == (gate.expect == Expect::Pass));
+        self.spent(Work::Check, name, &clock, expected, None);
         let output = process::tail(&std::fs::read_to_string(&log).unwrap_or_default(), OUTPUT_TAIL_LINES);
         let Some(status) = status else {
             let output = format!("{output}\nStopped: it was still running after {} seconds.", limit.as_secs());

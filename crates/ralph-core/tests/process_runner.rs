@@ -5,13 +5,26 @@ use std::time::{Duration, Instant};
 
 use ralph_core::config::RepoConfig;
 use ralph_core::runner::{self, OutputFormat, ProcessRunner, RunContext, Runner, RunnerError};
+use ralph_core::timing::Usage;
 
 fn sh(script: &str, format: OutputFormat) -> ProcessRunner {
     ProcessRunner::new(vec!["sh".into(), "-c".into(), script.into()], format)
 }
 
 fn run(runner: &dyn Runner, prompt: &str, workdir: &Path, cancel_after: Option<usize>) -> (Result<(), RunnerError>, Vec<String>) {
+    let (result, lines, _) = run_metered(runner, prompt, workdir, cancel_after);
+    (result, lines)
+}
+
+fn run_metered(
+    runner: &dyn Runner,
+    prompt: &str,
+    workdir: &Path,
+    cancel_after: Option<usize>,
+) -> (Result<(), RunnerError>, Vec<String>, Vec<Usage>) {
     let mut lines = Vec::new();
+    let mut used = Vec::new();
+    let mut usage = |spent: Usage| used.push(spent);
     let mut polls = 0;
     let mut emit = |line: String| lines.push(line);
     let mut cancelled = || {
@@ -25,9 +38,10 @@ fn run(runner: &dyn Runner, prompt: &str, workdir: &Path, cancel_after: Option<u
             artifact: None,
             emit: &mut emit,
             cancelled: &mut cancelled,
+            usage: &mut usage,
         },
     );
-    (result, lines)
+    (result, lines, used)
 }
 
 #[test]
@@ -91,6 +105,26 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'"#;
 
     assert_eq!(result, Ok(()));
     assert_eq!(lines, ["Reading the code.", "tool: Bash cargo test"]);
+}
+
+#[test]
+fn a_claude_result_reports_what_the_agent_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let stream = r#"cat >/dev/null
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":4,"total_cost_usd":0.25,"duration_api_ms":900,"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":300,"output_tokens":70}}'"#;
+
+    let (result, _, used) = run_metered(&sh(stream, OutputFormat::ClaudeStreamJson), "p", dir.path(), None);
+
+    assert_eq!(result, Ok(()));
+    let expected = Usage {
+        turns: 4,
+        input_tokens: 15,
+        cached_tokens: 300,
+        output_tokens: 70,
+        cost_usd: 0.25,
+        api_ms: 900,
+    };
+    assert_eq!(used, [expected]);
 }
 
 #[test]

@@ -4,13 +4,13 @@ Open work on Ralph v2, from running AI-3989 through it on TravelJoy (3 December 
 
 ## Speed
 
-After the proposal fix, the measured phases on TravelJoy add up to about 13 minutes: proposal 4, plan 3, build and checks 2, result 4. No run has been timed end to end since.
+After the proposal fix, the measured phases on TravelJoy add up to about 13 minutes: proposal 4, plan 3, build and checks 2, result 4. No run has been timed end to end since. Every run now times itself: `ralph --timings` shows where it went.
 
 - **Give the fix-flow agent the try command.** Only the proposal agent gets `try-flow.sh`. A flow that breaks after the build is still debugged by an agent with no way to replay it through Ralph's recorder.
 - **Boot each environment once per run.** The result phase starts the base and the change environments twice each. Keep one of each up from the first time it is needed until the run ends.
 - **Record only the flows the change touches.** The result phase replays every flow on both the base and the change. For AI-3989 that meant the sign-in and sold-out flows, which the change could not affect.
 - **Start the app while the agent reads the code.** The proposal waits for the environment before the agent starts (about 40 seconds on TravelJoy). Start it in the background and hand the agent the command once it is ready.
-- **Speed up planning.** Three minutes for a two-line fix. Look at what the plan agent spends them on.
+- **Speed up planning.** Three minutes for a two-line fix. Look at what the plan agent spends them on. `ralph --timings` lists the plan agents' turns and the tool calls they waited longest after.
 - **Measure again.** The 24.4 to 4.0 minute proposal result is one run each, on one ticket. Repeat it on a new feature and on a second repository.
 
 ## Correctness

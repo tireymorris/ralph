@@ -5,6 +5,8 @@ use std::time::Duration;
 use ralph_app::app::{App, Message};
 use ralph_app::view::{WINDOW, shortcut, theme, view};
 use ralph_core::engine::Engine;
+use ralph_core::id::RunId;
+use ralph_core::store::RunStore;
 use ralph_core::workspace::CONFIG_DIR_ENV;
 
 const REFRESH: Duration = Duration::from_millis(300);
@@ -26,7 +28,9 @@ repository you last had open. Everything else happens in the window:
   Instructions   change the wording Ralph gives its agents at each step
 
   -h, --help      Print this help
-  -V, --version   Print the version";
+  -V, --version   Print the version
+  --timings [RUN] Print where the time went in a change of the repository in the current
+                  folder: the newest one, the one named RUN, or `all` for one line each";
 
 fn main() -> ExitCode {
     if let Some(code) = ralph_core::worker::run_if_requested(std::env::args_os()) {
@@ -42,6 +46,7 @@ fn main() -> ExitCode {
             println!("{HELP}");
             return ExitCode::SUCCESS;
         }
+        Some("--timings") => return timings(std::env::args().nth(2).as_deref()),
         _ => {}
     }
     let recents = std::env::var_os(CONFIG_DIR_ENV)
@@ -91,6 +96,39 @@ fn main() -> ExitCode {
         .run();
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn timings(asked: Option<&str>) -> ExitCode {
+    let store = RunStore::for_repo(&PathBuf::from("."));
+    let shown = match asked {
+        Some("all") => store.list().map(|runs| {
+            let lines: Vec<String> = runs
+                .iter()
+                .rev()
+                .filter_map(|run| {
+                    let report = store.timings(&run.id).ok()?;
+                    let prompt = run.state.prompt.lines().next().unwrap_or_default();
+                    Some(format!("{}  {:<9}  {}  {prompt}", run.id, run.state.status.label(), report.total()))
+                })
+                .collect();
+            lines.join("\n")
+        }),
+        Some(id) => id.parse::<RunId>().and_then(|id| store.timings(&id)).map(|report| report.render()),
+        None => store.list().and_then(|runs| match runs.first() {
+            Some(run) => store.timings(&run.id).map(|report| format!("{}\n{}", run.id, report.render())),
+            None => Ok("no changes in this repository yet".to_owned()),
+        }),
+    };
+    match shown {
+        Ok(shown) => {
+            println!("{shown}");
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE

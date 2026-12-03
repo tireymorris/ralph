@@ -21,6 +21,7 @@ pub mod store;
 pub mod testing;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod timing;
 pub mod tour;
 pub mod video;
 pub mod worker;
