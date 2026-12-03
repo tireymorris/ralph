@@ -285,3 +285,20 @@ fn the_result_pairs_each_demo_with_the_same_flow_recorded_before_the_change() {
     let before = demo.before.as_ref().expect("recorded before the change too");
     assert!(!printed(&before.transcript).contains("remember the milk"));
 }
+
+#[test]
+fn the_proposal_is_told_how_to_try_its_flow_the_way_ralph_records_it() {
+    let repo = git_repo();
+    let runner = mocking();
+
+    let (_engine, run, _state) = start(repo.path(), &runner);
+
+    let prompts = runner.prompts();
+    let script = repo.path().join(".ralph/state/runs").join(run.to_string()).join("try-flow.sh");
+    assert!(
+        prompts[0].contains(&format!("sh '{}' .ralph/flows/<short-name>.toml", script.display())),
+        "{}",
+        prompts[0]
+    );
+    assert!(fs::read_to_string(script).unwrap().contains("__try \"$@\""));
+}

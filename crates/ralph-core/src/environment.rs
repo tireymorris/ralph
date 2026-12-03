@@ -69,9 +69,7 @@ pub fn start(config: &EnvConfig, name: &str, dir: &Path, log: &Path, cancelled: 
         }
         std::thread::sleep(POLL);
     }
-    if let Some(seed) = config.seed.as_ref().filter(|seed| !running.succeeds(seed).unwrap_or(false)) {
-        return Err(running.failure(&format!("seeding the {name} environment failed: {seed}")));
-    }
+    running.seed(config)?;
     Ok(running)
 }
 
@@ -88,6 +86,13 @@ impl Running {
             ("RALPH_URL", url),
         ];
         vars.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
+    }
+
+    pub fn seed(&self, config: &EnvConfig) -> Result<(), String> {
+        match config.seed.as_ref().filter(|seed| !self.succeeds(seed).unwrap_or(false)) {
+            Some(seed) => Err(self.failure(&format!("seeding the {} environment failed: {seed}", self.name))),
+            None => Ok(()),
+        }
     }
 
     fn shell(&self, command: &str) -> Result<Command, String> {

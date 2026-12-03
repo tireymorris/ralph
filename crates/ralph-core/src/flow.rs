@@ -11,6 +11,11 @@ use crate::error::{Error, Result};
 
 const DEFAULT_WAIT_SECS: u64 = 10;
 const FRAMES_DIR: &str = "frames";
+const SEEDED_FILE: &str = "seeded";
+const SCRIPTS_DIR: &str = ".ralph/bin";
+pub const TRY_DIR_VAR: &str = "RALPH_TRY_DIR";
+pub const SEED_VAR: &str = "RALPH_SEED";
+const ENVIRONMENT_VARS: [&str; 3] = ["RALPH_ENV", "RALPH_PORT", "RALPH_URL"];
 const ACTIONS: &str = "visit, click, fill, wait_for, snapshot, run";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -261,6 +266,98 @@ pub fn replay_past_failures(flow: &Flow, target: &Target<'_>, browser: &dyn Brow
 
 pub fn record(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, dir: &Path) -> Recording {
     replay_steps(flow, target, browser, true, Some(dir))
+}
+
+pub fn try_file(file: &Path, browser: &dyn Browser) -> (String, bool) {
+    let name = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let flow = match fs::read_to_string(file)
+        .map_err(|error| error.to_string())
+        .and_then(|text| parse(&name, &text))
+    {
+        Ok(flow) => flow,
+        Err(problem) => return (format!("{}: {problem}", file.display()), false),
+    };
+    let dir = std::env::current_dir().unwrap_or_default();
+    let folder = std::env::var_os(TRY_DIR_VAR).map_or_else(|| std::env::temp_dir().join("ralph-try"), PathBuf::from);
+    let vars: Vec<(String, String)> = ENVIRONMENT_VARS
+        .iter()
+        .filter_map(|name| std::env::var(name).ok().map(|value| ((*name).to_owned(), value)))
+        .collect();
+    let url = std::env::var("RALPH_URL").ok().filter(|url| !url.is_empty());
+    let target = Target {
+        url: url.as_deref(),
+        dir: &dir,
+        vars,
+    };
+    if let Err(problem) = seed_again(&target, &folder) {
+        return (format!("the sample data could not be loaded: {problem}"), false);
+    }
+    try_out(&flow, &target, browser, &folder.join(&flow.name))
+}
+
+pub fn try_out(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, dir: &Path) -> (String, bool) {
+    let _ = fs::remove_dir_all(dir);
+    let recording = record(flow, target, browser, dir);
+    let stopped = recording
+        .replay
+        .failure
+        .as_ref()
+        .map_or(flow.steps.len() + 1, |failure| failure.step);
+    let mut report: Vec<String> = flow
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| match (index + 1).cmp(&stopped) {
+            std::cmp::Ordering::Less => format!("passed   {}. {}", index + 1, step.describe()),
+            std::cmp::Ordering::Equal => format!("FAILED   {}. {}", index + 1, step.describe()),
+            std::cmp::Ordering::Greater => format!("not run  {}. {}", index + 1, step.describe()),
+        })
+        .collect();
+    if let Some(failure) = &recording.replay.failure {
+        report.push(format!("\nStep {} failed: {}", failure.step, failure.message));
+    }
+    for snapshot in &recording.replay.snapshots {
+        report.push(format!("\nSnapshot {}:\n{}", snapshot.name, snapshot.text.trim_end()));
+    }
+    if let Some(last) = recording.screenshots.last() {
+        report.push(format!(
+            "\nThe page after each step is pictured in {}. The last picture is {}.",
+            dir.display(),
+            last.display()
+        ));
+    }
+    (report.join("\n"), recording.replay.failure.is_none())
+}
+
+fn seed_again(target: &Target<'_>, folder: &Path) -> std::result::Result<(), String> {
+    let Ok(seed) = std::env::var(SEED_VAR) else {
+        return Ok(());
+    };
+    let stamp = folder.join(SEEDED_FILE);
+    let seeded = fs::metadata(&stamp).and_then(|file| file.modified()).ok();
+    let changed = newest(&target.dir.join(SCRIPTS_DIR));
+    if seeded.is_none() || changed <= seeded {
+        return fs::create_dir_all(folder)
+            .and_then(|()| fs::write(&stamp, ""))
+            .map_err(|error| error.to_string());
+    }
+    run(&seed, target)?;
+    fs::write(&stamp, "").map_err(|error| error.to_string())
+}
+
+fn newest(dir: &Path) -> Option<std::time::SystemTime> {
+    let entries = fs::read_dir(dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                newest(&path)
+            } else {
+                entry.metadata().and_then(|file| file.modified()).ok()
+            }
+        })
+        .max()
 }
 
 fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at_failure: bool, record: Option<&Path>) -> Recording {

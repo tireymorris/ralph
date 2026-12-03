@@ -29,6 +29,18 @@ Then write the flow that shows it off, as `.ralph/flows/<short-name>.toml`: the 
 ## The flow
 
 Use text and labels a person sees over internal selectors, and wait for what should appear before going on. For a change with nothing to look at in a browser, use `run` steps that show its output.
+{% if try_flow %}
+
+## Trying the flow
+
+Ralph already has the application running from this directory. Write the flow early, then try it:
+
+    {{ try_flow }} .ralph/flows/<short-name>.toml
+
+This replays the flow exactly as Ralph will record it. It prints which steps passed, the step that failed and why, each snapshot's text, and where the picture of the page after each step is; read the last picture when a step fails. When you change the sample data under `.ralph/bin/`, the next try loads it first. Change the flow and try again until every step passes and the snapshot shows what the person should see.
+
+Do not start the application yourself, and do not drive a browser with a script of your own: a click that works in your script can fail in Ralph's recorder and the other way round, so only this command tells you whether the flow works.
+{% endif %}
 
 {% include "flows" %}
 

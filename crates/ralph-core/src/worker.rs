@@ -32,6 +32,9 @@ use crate::video;
 use crate::workspace::{Setup, Workspace};
 
 pub const WORKER_ARG: &str = "__worker";
+pub const TRY_ARG: &str = "__try";
+const TRY: &str = "try";
+const TRY_SCRIPT: &str = "try-flow.sh";
 const CHECK_POLL: Duration = Duration::from_millis(50);
 const OUTPUT_TAIL_LINES: usize = 40;
 const COMPLETION_ATTEMPTS: u32 = 2;
@@ -134,6 +137,7 @@ struct Brief<'a> {
     run_base: &'a str,
     branch: &'a str,
     flows: bool,
+    try_flow: Option<&'a str>,
     turn: Option<&'a SliceTurn<'a>>,
 }
 
@@ -155,6 +159,7 @@ impl Brief<'_> {
             "branch": self.branch,
             "artifact_path": artifact_path,
             "flows": self.flows,
+            "try_flow": self.try_flow,
             "artifact": artifact_path.and_then(Path::file_stem).and_then(|stem| stem.to_str()),
             "artifacts": artifacts,
             "feedback": feedback,
@@ -604,6 +609,7 @@ impl Worker<'_> {
             run_base: &session.base,
             branch: &session.branch,
             flows: true,
+            try_flow: None,
             turn: None,
         };
         let checks = Checks {
@@ -861,6 +867,7 @@ impl Worker<'_> {
             run_base: &session.base,
             branch: &session.branch,
             flows: session.environment.is_some() || flow::flows_dir(&session.workdir).is_dir(),
+            try_flow: None,
             turn,
         };
         let artifacts = &mut session.artifacts;
@@ -1076,6 +1083,15 @@ impl Worker<'_> {
         environment: Option<&EnvConfig>,
         artifacts: &mut Artifacts,
     ) -> std::result::Result<Vec<String>, Stop> {
+        let running = match environment {
+            Some(config) => Some(self.start_environment(brief, config, CHANGE, brief.workdir)?),
+            None => None,
+        };
+        let script = self.try_script(running.as_ref(), environment)?;
+        let brief = &Brief {
+            try_flow: Some(script.as_str()),
+            ..*brief
+        };
         let mut feedback: Option<String> = None;
         let mut repairs = 0;
         loop {
@@ -1107,7 +1123,10 @@ impl Worker<'_> {
                     .iter()
                     .any(|path| Path::new(path).file_stem().is_some_and(|stem| stem.to_string_lossy() == flow.name))
             });
-            let recorded = self.record(brief, environment, &flows, PROTOTYPE, CHANGE, brief.workdir)?;
+            if let (Some(running), Some(config)) = (&running, environment) {
+                running.seed(config).map_err(Stop::Failed)?;
+            }
+            let recorded = self.record_on(running.as_ref(), &flows, PROTOTYPE, brief.workdir)?;
             let broken = recorded
                 .iter()
                 .find_map(|(demo, failure)| failure.as_ref().map(|failure| (demo.flow.clone(), failure)));
@@ -1798,10 +1817,20 @@ impl Worker<'_> {
             Some(config) => Some(self.start_environment(brief, config, target, workdir)?),
             None => None,
         };
+        self.record_on(running.as_ref(), flows, folder, workdir)
+    }
+
+    fn record_on(
+        &self,
+        running: Option<&environment::Running>,
+        flows: &[Flow],
+        folder: &str,
+        workdir: &Path,
+    ) -> std::result::Result<Vec<(Demo, Option<flow::StepFailure>)>, Stop> {
         let target = flow::Target {
-            url: running.as_ref().and_then(|running| running.url.as_deref()),
+            url: running.and_then(|running| running.url.as_deref()),
             dir: workdir,
-            vars: running.as_ref().map(environment::Running::vars).unwrap_or_default(),
+            vars: running.map(environment::Running::vars).unwrap_or_default(),
         };
         let mut recorded = Vec::new();
         for flow in flows {
@@ -1834,6 +1863,26 @@ impl Worker<'_> {
             recorded.push((demo, recording.replay.failure));
         }
         Ok(recorded)
+    }
+
+    fn try_script(&self, running: Option<&environment::Running>, config: Option<&EnvConfig>) -> std::result::Result<String, Stop> {
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let exe = std::env::current_exe()?;
+        let folder = self.store.artifact_path(self.id, TRY);
+        let mut vars = running.map(environment::Running::vars).unwrap_or_default();
+        vars.push((flow::TRY_DIR_VAR.to_owned(), folder.to_string_lossy().into_owned()));
+        if let Some(seed) = config.and_then(|config| config.seed.as_ref()) {
+            vars.push((flow::SEED_VAR.to_owned(), seed.clone()));
+        }
+        let set: Vec<String> = vars.iter().map(|(name, value)| format!("{name}={}", quoted(value))).collect();
+        let script = self.store.artifact_path(self.id, TRY_SCRIPT);
+        let text = format!(
+            "#!/bin/sh\n{} exec {} {TRY_ARG} \"$@\"\n",
+            set.join(" "),
+            quoted(&exe.to_string_lossy())
+        );
+        std::fs::write(&script, text)?;
+        Ok(format!("sh {}", quoted(&script.to_string_lossy())))
     }
 
     fn start_environment(
@@ -2306,7 +2355,13 @@ fn list_items(text: &str) -> Vec<String> {
 
 pub fn run_if_requested(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
     let mut args = args.into_iter().skip(1);
-    if args.next()? != WORKER_ARG {
+    let asked = args.next()?;
+    if asked == TRY_ARG {
+        let (report, passed) = flow::try_file(Path::new(&args.next()?), &chrome::Installed);
+        println!("{report}");
+        return Some(if passed { 0 } else { 1 });
+    }
+    if asked != WORKER_ARG {
         return None;
     }
     let workspace = Workspace::from_env(PathBuf::from(args.next()?));

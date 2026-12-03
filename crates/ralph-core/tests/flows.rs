@@ -296,3 +296,31 @@ fn flows_are_read_from_the_repository_in_name_order() {
     let error = Engine::open(repo.path()).flows().unwrap_err().to_string();
     assert!(error.contains("broken.toml") && error.contains("hover"), "{error}");
 }
+
+#[test]
+fn trying_a_flow_reports_each_step_and_where_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let browser = FakeBrowser {
+        missing: Some("Add"),
+        ..FakeBrowser::default()
+    };
+
+    let (report, passed) = flow::try_out(&flow(TODOS), &target(dir.path()), &browser, &dir.path().join("try"));
+
+    assert!(!passed);
+    assert!(report.contains("passed   2. fill \"#title\" with \"Buy milk\""), "{report}");
+    assert!(report.contains("FAILED   3. click \"Add\""), "{report}");
+    assert!(report.contains("not run  4. wait for \"Buy milk\" (3s)"), "{report}");
+    assert!(report.contains("Step 3 failed: nothing matches \"Add\""), "{report}");
+    assert!(report.contains("03-click.png"), "{report}");
+}
+
+#[test]
+fn trying_a_flow_that_passes_prints_its_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let (report, passed) = flow::try_out(&flow(TODOS), &target(dir.path()), &FakeBrowser::default(), &dir.path().join("try"));
+
+    assert!(passed);
+    assert!(report.contains("Snapshot after-add:\ntext of main"), "{report}");
+}
