@@ -533,8 +533,8 @@ fn tour(app: &App) -> Option<Element<'_, Message>> {
     let bar = row![
         text(heading.as_str()).size(17).width(Fill),
         text(format!("{} of {}", current + 1, stops.len())).size(12).color(MUTED),
-        control("Back", (current > 0).then_some(Message::StopStepped(false))),
-        control("Next", (current + 1 < stops.len()).then_some(Message::StopStepped(true))),
+        control("Previous stop", (current > 0).then_some(Message::StopStepped(false))),
+        control("Next stop", (current + 1 < stops.len()).then_some(Message::StopStepped(true))),
     ]
     .spacing(8)
     .align_y(Center);
