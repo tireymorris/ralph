@@ -31,10 +31,12 @@ pub struct RepoConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvConfig {
+    pub prepare: Option<String>,
     pub up: String,
     pub ready: Option<String>,
     pub seed: Option<String>,
     pub down: Option<String>,
+    pub cleanup: Option<String>,
     pub url: Option<String>,
     #[serde(default = "default_ready_timeout")]
     pub ready_timeout_secs: u64,
@@ -50,9 +52,15 @@ impl EnvConfig {
             ("Ready when", &self.ready),
             ("Sample data", &self.seed),
             ("Stop", &self.down),
+            ("Clean up a worktree", &self.cleanup),
             ("Address", &self.url),
         ];
-        let mut lines = vec![format!("Start: {}", self.up)];
+        let mut lines: Vec<String> = self
+            .prepare
+            .iter()
+            .map(|prepare| format!("Prepare a worktree: {prepare}"))
+            .collect();
+        lines.push(format!("Start: {}", self.up));
         lines.extend(
             optional
                 .into_iter()

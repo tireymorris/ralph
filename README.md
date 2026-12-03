@@ -29,7 +29,7 @@ To try it without spending anything on agents, start it with the built-in mock a
 
 Run `ralph`. It opens the repository you start it in, or the last one you used; **Open a repository**, or the repository name in the sidebar, picks another. Ralph keeps everything it writes in `.ralph/` inside the repository and hides that folder from git itself, so nothing of Ralph's lands in your pull requests.
 
-1. **Set up, once per repository.** Ralph checks its work in your running app, so it has to know how to start it. Press **Set up**: an agent reads the repository, works out how to start the app, starts it, writes a few starter flows and replays them, then shows you what it found. Approve and it is saved to `.ralph/config.toml` and `.ralph/flows`. Add a hint first if there is something the repository does not say, like "start it the way bin/dev does". You can skip this; Ralph then builds and tests but cannot check the running app or record a demo.
+1. **Set up, once per repository.** Ralph checks its work in your running app, so it has to know how to start it. Press **Set up**: an agent reads the repository, works out how to start the app, starts it, writes a few starter flows and replays them, then shows you what it found. Approve and it is saved to `.ralph/config.toml`, `.ralph/bin` and `.ralph/flows`. Add a hint first if there is something the repository does not say, like "start it the way bin/dev does". You can skip this; Ralph then builds and tests but cannot check the running app or record a demo.
 2. **New change.** Say what to change the way you would to a teammate and press **Start**. The two boxes run it without stopping for your approval, or pause after each pull request.
 3. **Review three things.** A change moves through **Proposal · Plan · Build · Result**, and stops for you three times:
    - **Proposal.** Ralph mocks the change quickly and records it in your app. Watch the recording and read what it assumed, then **Looks right** or **Request changes** until it is what you meant.
@@ -79,10 +79,12 @@ test = "cargo nextest run"
 files = ["docs/conventions.md"]       # extra files every agent reads
 
 [env]                                 # how to start the app; Set up writes this
-up = "bin/dev --port $RALPH_PORT"
+prepare = "sh .ralph/bin/prepare.sh"  # makes a fresh worktree usable: dependencies, its own database
+up = "sh .ralph/bin/up.sh"
 ready = "curl -sf $RALPH_URL/health"
-seed = "bin/seed"
-down = "bin/stop"
+seed = "sh .ralph/bin/seed.sh"
+down = "sh .ralph/bin/down.sh"
+cleanup = "sh .ralph/bin/cleanup.sh"  # removes what prepare created outside the worktree
 url = "http://localhost:{port}"
 
 [[normalise]]                         # values that differ on every run
@@ -92,6 +94,8 @@ replace = "Order #<id>"
 [publish]
 remote = "upstream"                   # default: origin
 ```
+
+Scripts those commands call live in `.ralph/bin/`. Ralph copies that folder into every worktree it works in, a change can extend it (new sample data, say), and what a change adds is copied back to your checkout when it finishes. If the app will not start for a change, an agent repairs the scripts and Ralph tries again. Checks see `RALPH_BASE`, the commit the change started from, so a large suite can run only the tests a change touched.
 
 A flow is `.ralph/flows/<name>.toml`, replayed in headless Chrome or the shell. Agents add and update flows as they build, and Ralph copies them back to your checkout when a change finishes:
 

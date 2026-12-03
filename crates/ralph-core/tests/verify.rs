@@ -178,3 +178,92 @@ fn the_implementing_agent_is_taught_to_write_flows_only_where_the_repository_use
     assert!(implementing(&teaching).contains(".ralph/flows/<name>.toml"));
     assert!(!implementing(&plain).contains(".ralph/flows/<name>.toml"));
 }
+
+fn script(repo: &Path, name: &str, text: &str) {
+    fs::create_dir_all(repo.join(".ralph/bin")).unwrap();
+    fs::write(repo.join(".ralph/bin").join(name), text).unwrap();
+}
+
+#[test]
+fn the_scripts_that_start_the_application_travel_with_a_change_and_what_it_adds_is_kept() {
+    let flow = "[[step]]\nrun = \"sh .ralph/bin/hello.sh\"\nsnapshot = \"hello\"\n";
+    let repo = repo_with("[env]\nup = \"sh .ralph/bin/up.sh\"\n", &[("hello", flow)]);
+    script(repo.path(), "up.sh", "true\n");
+    script(repo.path(), "hello.sh", "echo hello\n");
+    let runner = MockRunner::with_lines(["x"]).writing_file(".ralph/bin/more.sh", "echo more\n");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let before = events
+        .iter()
+        .any(|event| matches!(event, Event::FlowReplayed { target, failure: None, .. } if target == "base"));
+    assert!(before, "the flow did not pass before the change");
+    assert_eq!(fs::read_to_string(repo.path().join(".ralph/bin/more.sh")).unwrap(), "echo more\n");
+}
+
+#[test]
+fn an_application_that_will_not_start_is_repaired_and_the_repair_is_kept() {
+    let flow = "[[step]]\nrun = \"echo hello\"\nsnapshot = \"hello\"\n";
+    let repo = repo_with("[env]\nup = \"sh .ralph/bin/up.sh\"\n", &[("hello", flow)]);
+    script(repo.path(), "up.sh", "test -f .ralph/bin/repaired\n");
+    let runner = MockRunner::with_lines(["x"]).touching_when("Ralph could not start the change environment", ".ralph/bin/repaired");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert!(noted(&events, "could not start the change environment; having it repaired"));
+    assert!(repo.path().join(".ralph/bin/repaired").exists());
+}
+
+#[test]
+fn a_worktree_is_prepared_before_the_work_and_cleaned_up_after_it() {
+    let seen = tempfile::tempdir().unwrap();
+    let log = seen.path().join("log").display().to_string();
+    let config = format!(
+        "[env]\nprepare = \"touch .ralph/prepared; echo prepare $(basename $PWD) >> {log}\"\nup = \"true\"\ncleanup = \"echo cleanup $(basename $PWD) >> {log}\"\n"
+    );
+    let flow = "[[step]]\nrun = \"test -f .ralph/prepared && echo ready\"\nsnapshot = \"ready\"\n";
+    let repo = repo_with(&config, &[("ready", flow)]);
+
+    let (state, _) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]).touching("made.txt").committing());
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let said = fs::read_to_string(seen.path().join("log")).unwrap();
+    let steps: Vec<&str> = said.lines().map(|line| line.split(' ').next().unwrap()).collect();
+    assert_eq!(steps, ["prepare", "prepare", "cleanup", "cleanup"], "{said}");
+    assert!(said.contains("prepare base") && said.contains("cleanup base"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_an_agent_left_running_in_the_worktree_is_stopped_with_the_run() {
+    let repo = repo_with("", &[]);
+    let runner = MockRunner::with_lines(["x"]).touching("made.txt");
+    let engine = Engine::with_spawner(repo.path(), Box::new(ThreadSpawner::new(Arc::new(runner))));
+    let command = Command::StartRun {
+        prompt: "add a thing".into(),
+        auto: false,
+        pause: false,
+    };
+    let Outcome::RunStarted { run } = engine.dispatch(command).unwrap() else {
+        panic!()
+    };
+    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+    let worktree = state.worktree.unwrap();
+    let mut stray = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(&worktree)
+        .spawn()
+        .unwrap();
+
+    engine.dispatch(Command::CancelRun { run: run.clone() }).unwrap();
+    engine.wait_until_finished(&run, WAIT).unwrap();
+
+    let ended = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        stray.try_wait().unwrap().is_some()
+    });
+    let _ = stray.kill();
+    assert!(ended, "the process was still running");
+}

@@ -44,6 +44,10 @@ const VERIFICATION: &str = "verification";
 const TOUR: &str = "tour";
 const PLAN_REVIEW: &str = "plan-review";
 const FIX_FLOW: &str = "fix-flow";
+const BASE_VAR: &str = "RALPH_BASE";
+const FIX_ENVIRONMENT: &str = "fix-environment";
+const ENVIRONMENT_REPAIRS: usize = 2;
+const SCRIPTS_PATH: &str = ".ralph/bin";
 const TRIAGE: &str = "triage";
 const REVIEW: &str = "review";
 const ADDRESS_REVIEW: &str = "address-review";
@@ -94,6 +98,7 @@ pub fn run(workspace: &Workspace, id: &RunId, runner: &dyn Runner) -> Result<()>
         Err(Stop::Cancelled) => Event::RunCancelled,
         Err(Stop::Failed(error)) => Event::RunFailed { error },
     };
+    worker.clean_up();
     let ended = worker.store.append(id, terminal);
     drop(alive);
     worker.store.release(id);
@@ -156,6 +161,24 @@ impl Brief<'_> {
 }
 
 type Artifacts = BTreeMap<String, String>;
+
+struct Repair<'a> {
+    fragments: &'a Fragments,
+    profile: &'a Profile,
+    workdir: &'a Path,
+    allowed: bool,
+}
+
+impl<'a> Repair<'a> {
+    fn of(brief: &Brief<'a>) -> Self {
+        Self {
+            fragments: brief.fragments,
+            profile: brief.profile,
+            workdir: brief.workdir,
+            allowed: brief.phase != SETUP,
+        }
+    }
+}
 
 struct Session {
     prompt: String,
@@ -248,6 +271,8 @@ impl Worker<'_> {
                 let base = git::head(&self.workspace.repo)?;
                 git::add_worktree(&self.workspace.repo, &workdir, &branch)?;
                 copy_flows(&self.workspace.repo, &workdir).map_err(|error| Stop::Failed(format!("could not copy the flows: {error}")))?;
+                copy_scripts(&self.workspace.repo, &workdir)
+                    .map_err(|error| Stop::Failed(format!("could not copy the scripts: {error}")))?;
                 self.emit(Event::WorktreeCreated {
                     path: workdir.clone(),
                     branch: branch.clone(),
@@ -256,6 +281,16 @@ impl Worker<'_> {
                 (workdir, branch, base)
             }
         };
+
+        if let (Some(config), None) = (&environment, &state.setup) {
+            let repair = Repair {
+                fragments: &fragments,
+                profile: &profile,
+                workdir: &workdir,
+                allowed: true,
+            };
+            self.prepare(&repair, config, CHANGE, &workdir)?;
+        }
 
         let mut slices: Vec<Slice> = state.slices.iter().map(|known| known.slice.clone()).collect();
         let mut stack = Vec::new();
@@ -335,7 +370,23 @@ impl Worker<'_> {
             let names: Vec<String> = kept.iter().map(|path| path.to_string_lossy().into_owned()).collect();
             self.note(&format!("kept {} in your checkout for the next change", names.join(", ")))?;
         }
+        self.keep_scripts(&session.workdir)?;
         Ok(())
+    }
+
+    fn keep_scripts(&self, workdir: &Path) -> std::result::Result<(), Stop> {
+        let kept = differing_scripts(&self.workspace.repo, workdir);
+        if kept.is_empty() {
+            return Ok(());
+        }
+        copy_scripts(workdir, &self.workspace.repo).map_err(|error| Stop::Failed(format!("could not keep the scripts: {error}")))?;
+        let names: Vec<String> = kept.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        self.note(&format!("kept {} in your checkout for the next change", names.join(", ")))
+    }
+
+    fn written_commands(&self, written: &Path) -> BTreeMap<String, String> {
+        let text = std::fs::read_to_string(written).unwrap_or_default();
+        written_setup(&text).map(|(_, commands)| commands).unwrap_or_default()
     }
 
     fn changed_flows(&self, brief: &Brief<'_>) -> std::result::Result<Vec<PathBuf>, Stop> {
@@ -386,13 +437,22 @@ impl Worker<'_> {
                 Some((name, value)) => format!("- {name}: `{value}`"),
                 None => format!("- {line}"),
             }));
+            let commands = self.written_commands(&path);
+            if !commands.is_empty() {
+                content.extend([
+                    String::new(),
+                    "Checks every change has to pass, which pass now:".to_owned(),
+                    String::new(),
+                ]);
+                content.extend(commands.iter().map(|(name, command)| format!("- {name}: `{command}`")));
+            }
             if !flows.is_empty() {
                 content.extend([String::new(), "Starter flows, which all passed:".to_owned(), String::new()]);
                 content.extend(flows.iter().map(|flow| format!("- {}", flow.summary())));
             }
             content.extend([
                 String::new(),
-                "Approve and Ralph saves this in `.ralph/` and commits it, so every change can use it.".to_owned(),
+                "Approve and Ralph saves this in `.ralph/`, so every change can use it.".to_owned(),
             ]);
             let mark = self.store.controls(self.id)?.len();
             self.emit(Event::ApprovalRequested {
@@ -422,10 +482,22 @@ impl Worker<'_> {
         let repo = &self.workspace.repo;
         let config_path = config::config_path(repo);
         let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-        let merged = with_environment(
+        let merged = with_section(
             &existing,
+            "env",
             &toml::to_string(&environment).map_err(|error| Stop::Failed(error.to_string()))?,
         );
+        let mut commands = toml::from_str::<RepoConfig>(&existing)
+            .map(|config| config.commands)
+            .unwrap_or_default();
+        let written = self.written_commands(&path);
+        let merged = if written.is_empty() {
+            merged
+        } else {
+            commands.extend(written);
+            let body = toml::to_string(&commands).map_err(|error| Stop::Failed(error.to_string()))?;
+            with_section(&merged, "commands", &body)
+        };
         if let Err(error) = toml::from_str::<RepoConfig>(&merged) {
             return Err(Stop::Failed(format!(
                 "{SETUP}: could not add the environment to {}: {}",
@@ -441,6 +513,7 @@ impl Worker<'_> {
             std::fs::create_dir_all(&saved)?;
             std::fs::copy(flow::flows_dir(&session.workdir).join(&file), saved.join(&file))?;
         }
+        copy_scripts(&session.workdir, repo)?;
         self.emit(Event::EnvironmentSaved {
             flows: flows.into_iter().map(|flow| flow.name).collect(),
         })?;
@@ -455,10 +528,9 @@ impl Worker<'_> {
         let Ok(text) = std::fs::read_to_string(written) else {
             return Ok(Err(format!("Nothing was written to {}.", written.display())));
         };
-        let body: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with("```")).collect();
-        let environment: EnvConfig = match toml::from_str(&body.join("\n")) {
-            Ok(environment) => environment,
-            Err(error) => return Ok(Err(format!("What you wrote is not a valid environment: {}", error.message()))),
+        let (environment, commands) = match written_setup(&text) {
+            Ok(written) => written,
+            Err(problem) => return Ok(Err(format!("What you wrote is not a valid environment: {problem}"))),
         };
         let flows = match flow::load_all(&session.workdir) {
             Ok(flows) => flows,
@@ -481,7 +553,42 @@ impl Worker<'_> {
             normaliser: &session.normaliser,
             wait: false,
         };
-        let failed = match self.replay_flows(&brief, &flows, &checks, CHANGE, &session.workdir) {
+        if let Some(prepare) = &environment.prepare {
+            self.note(&format!("preparing the worktree: {prepare}"))?;
+            if let Err(problem) = self.shell_step(prepare, &session.workdir, "prepare-change.log")? {
+                return Ok(Err(problem));
+            }
+        }
+        let mut replayed = self.replay_flows(&brief, &flows, &checks, CHANGE, &session.workdir);
+        for (name, command) in &commands {
+            if replayed.is_err() {
+                break;
+            }
+            self.note(&format!("trying the {name} check: {command}"))?;
+            let tried = Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .current_dir(&session.workdir)
+                .env(BASE_VAR, &session.base)
+                .stdin(Stdio::null())
+                .output()?;
+            if !tried.status.success() {
+                let said = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&tried.stdout),
+                    String::from_utf8_lossy(&tried.stderr)
+                );
+                let said = process::tail(&said, OUTPUT_TAIL_LINES);
+                replayed = Err(Stop::Failed(format!(
+                    "The {name} check, `{command}`, fails on a fresh worktree with nothing changed ({}):\n{said}",
+                    tried.status
+                )));
+            }
+        }
+        if let Some(cleanup) = &environment.cleanup {
+            let _ = self.shell_step(cleanup, &session.workdir, "cleanup-change.log")?;
+        }
+        let failed = match replayed {
             Ok(replayed) => replayed
                 .iter()
                 .find_map(|replayed| replayed.failure(SETUP))
@@ -841,13 +948,16 @@ impl Worker<'_> {
                     .iter()
                     .any(|path| Path::new(path).file_stem().is_some_and(|stem| stem.to_string_lossy() == flow.name))
             });
-            let recorded = self.record(environment, &flows, brief.workdir, PROTOTYPE)?;
+            let recorded = self.record(brief, environment, &flows, PROTOTYPE)?;
             let broken = recorded
                 .iter()
                 .find_map(|(demo, failure)| failure.as_ref().map(|failure| (demo.flow.clone(), failure)));
             if let Some((flow, failure)) = broken.filter(|_| repairs < COMPLETION_ATTEMPTS) {
                 repairs += 1;
-                self.note(&format!("the flow {flow} stopped at step {}; sending it back", failure.step))?;
+                self.note(&format!(
+                    "the flow {flow} stopped at step {}, {}: {}; sending it back",
+                    failure.step, failure.description, failure.message
+                ))?;
                 feedback = Some(format!(
                     "Ralph replayed the flow {flow} against the mock and it stopped at step {}, {}: {}. Fix the mock or the flow so the whole flow passes.",
                     failure.step, failure.description, failure.message
@@ -1147,6 +1257,9 @@ impl Worker<'_> {
         let base_dir = self.store.artifact_path(self.id, BASE);
         let verified = self.verify_change(brief, checks, &base_dir, artifacts);
         if base_dir.exists() {
+            if let Some(cleanup) = checks.environment.and_then(|config| config.cleanup.as_ref()) {
+                let _ = self.shell_step(cleanup, &base_dir, "cleanup-base.log");
+            }
             git::remove_worktree(&self.workspace.repo, &base_dir);
         }
         verified
@@ -1174,6 +1287,9 @@ impl Worker<'_> {
             if before.as_ref().is_none_or(|(known, _)| *known != flows) {
                 if !base_dir.exists() {
                     git::add_detached_worktree(&self.workspace.repo, base_dir, brief.run_base)?;
+                    if let Some(config) = checks.environment {
+                        self.prepare(&Repair::of(brief), config, BASE, base_dir)?;
+                    }
                 }
                 let replayed = self.replay_flows(brief, &flows, checks, BASE, base_dir)?;
                 for failed in replayed.iter().filter(|replayed| replayed.replay.failure.is_some()) {
@@ -1382,7 +1498,7 @@ impl Worker<'_> {
         dir: &Path,
     ) -> std::result::Result<Vec<Replayed>, Stop> {
         let running = match checks.environment {
-            Some(config) => Some(self.start_environment(config, name, dir)?),
+            Some(config) => Some(self.start_environment(brief, config, name, dir)?),
             None => None,
         };
         let url = running.as_ref().and_then(|running| running.url.as_deref());
@@ -1445,7 +1561,7 @@ impl Worker<'_> {
             return Ok(Vec::new());
         }
         let mut demos = Vec::new();
-        for (demo, failure) in self.record(environment, &flows, brief.workdir, DEMO)? {
+        for (demo, failure) in self.record(brief, environment, &flows, DEMO)? {
             demos.push(demo.clone());
             self.emit(Event::DemoRecorded {
                 phase: brief.phase.to_owned(),
@@ -1458,16 +1574,17 @@ impl Worker<'_> {
 
     fn record(
         &self,
+        brief: &Brief<'_>,
         environment: Option<&EnvConfig>,
         flows: &[Flow],
-        workdir: &Path,
         folder: &str,
     ) -> std::result::Result<Vec<(Demo, Option<flow::StepFailure>)>, Stop> {
         if flows.is_empty() {
             return Ok(Vec::new());
         }
+        let workdir = brief.workdir;
         let running = match environment {
-            Some(config) => Some(self.start_environment(config, CHANGE, workdir)?),
+            Some(config) => Some(self.start_environment(brief, config, CHANGE, workdir)?),
             None => None,
         };
         let target = flow::Target {
@@ -1507,17 +1624,126 @@ impl Worker<'_> {
         Ok(recorded)
     }
 
-    fn start_environment(&self, config: &EnvConfig, name: &str, dir: &Path) -> std::result::Result<environment::Running, Stop> {
-        self.note(&format!("starting the {name} environment: {}", config.up))?;
+    fn start_environment(
+        &self,
+        brief: &Brief<'_>,
+        config: &EnvConfig,
+        name: &str,
+        dir: &Path,
+    ) -> std::result::Result<environment::Running, Stop> {
         let log = self.store.artifact_path(self.id, &format!("env-{name}.log"));
-        let running = environment::start(config, name, dir, &log, &mut || self.cancelled());
-        if self.cancelled() {
-            return Err(Stop::Cancelled);
+        let step = format!("start the {name} environment");
+        self.repairing(&Repair::of(brief), config, &step, dir, || {
+            self.note(&format!("starting the {name} environment: {}", config.up))?;
+            let running = environment::start(config, name, dir, &log, &mut || self.cancelled());
+            if self.cancelled() {
+                return Err(Stop::Cancelled);
+            }
+            if let Ok(running) = &running {
+                let place = running.url.clone().unwrap_or_else(|| format!("port {}", running.port));
+                self.note(&format!("started the {name} environment at {place}"))?;
+            }
+            Ok(running)
+        })
+    }
+
+    fn prepare(&self, repair: &Repair<'_>, config: &EnvConfig, name: &str, dir: &Path) -> std::result::Result<(), Stop> {
+        let Some(prepare) = &config.prepare else {
+            return Ok(());
+        };
+        let step = format!("prepare the {name} worktree");
+        self.repairing(repair, config, &step, dir, || {
+            self.note(&format!("preparing the {name} worktree: {prepare}"))?;
+            self.shell_step(prepare, dir, &format!("prepare-{name}.log"))
+        })
+    }
+
+    fn repairing<T>(
+        &self,
+        repair: &Repair<'_>,
+        config: &EnvConfig,
+        step: &str,
+        dir: &Path,
+        mut attempt: impl FnMut() -> std::result::Result<std::result::Result<T, String>, Stop>,
+    ) -> std::result::Result<T, Stop> {
+        let mut repairs = 0;
+        loop {
+            if dir != repair.workdir {
+                copy_scripts(repair.workdir, dir).map_err(|error| Stop::Failed(format!("could not copy the scripts: {error}")))?;
+            }
+            let problem = match attempt()? {
+                Ok(done) => {
+                    if repairs > 0 {
+                        self.keep_scripts(repair.workdir)?;
+                    }
+                    return Ok(done);
+                }
+                Err(problem) if !repair.allowed || repairs == ENVIRONMENT_REPAIRS => return Err(Stop::Failed(problem)),
+                Err(problem) => problem,
+            };
+            repairs += 1;
+            self.note(&format!("could not {step}; having it repaired"))?;
+            let context = json!({
+                "profile": repair.profile,
+                "step": step,
+                "problem": problem,
+                "environment": toml::to_string(config).unwrap_or_default(),
+            });
+            self.run_agent(&repair.fragments.render(FIX_ENVIRONMENT, &context)?, repair.workdir, None)?;
         }
-        let running = running.map_err(Stop::Failed)?;
-        let place = running.url.clone().unwrap_or_else(|| format!("port {}", running.port));
-        self.note(&format!("started the {name} environment at {place}"))?;
-        Ok(running)
+    }
+
+    fn shell_step(&self, command: &str, dir: &Path, log: &str) -> std::result::Result<std::result::Result<(), String>, Stop> {
+        let log = self.store.artifact_path(self.id, log);
+        let output = File::create(&log)?;
+        let mut shell = Command::new("sh");
+        shell.arg("-c").arg(command).current_dir(dir);
+        shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
+        process::in_own_group(&mut shell);
+        let mut child = shell.spawn()?;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if self.cancelled() {
+                process::stop_group(&mut child);
+                return Err(Stop::Cancelled);
+            }
+            std::thread::sleep(CHECK_POLL);
+        };
+        if status.success() {
+            return Ok(Ok(()));
+        }
+        let said = process::tail(&std::fs::read_to_string(&log).unwrap_or_default(), OUTPUT_TAIL_LINES);
+        Ok(Err(format!("{command} failed ({status})\n{said}").trim_end().to_owned()))
+    }
+
+    fn clean_up(&self) {
+        let Ok(state) = self.store.state(self.id) else {
+            return;
+        };
+        let Some(workdir) = state.worktree.filter(|workdir| workdir.is_dir()) else {
+            return;
+        };
+        let base = self.store.artifact_path(self.id, BASE);
+        process::stop_strays(&[&workdir, &base]);
+        let cleanup = self
+            .workspace
+            .setup()
+            .ok()
+            .and_then(|setup| setup.environment)
+            .and_then(|config| config.cleanup);
+        if let (Some(cleanup), None) = (cleanup, &state.setup) {
+            let _ = self.shell_step_quietly(&cleanup, &workdir, "cleanup-change.log");
+        }
+    }
+
+    fn shell_step_quietly(&self, command: &str, dir: &Path, log: &str) -> std::io::Result<()> {
+        let output = File::create(self.store.artifact_path(self.id, log))?;
+        let mut shell = Command::new("sh");
+        shell.arg("-c").arg(command).current_dir(dir);
+        shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
+        shell.status().map(drop)
     }
 
     fn run_checks(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {
@@ -1534,7 +1760,11 @@ impl Worker<'_> {
             let log = self.store.artifact_path(self.id, &format!("check-{phase}-{name}.log"));
             let output = File::create(&log)?;
             let mut shell = Command::new("sh");
-            shell.arg("-c").arg(&command.run).current_dir(brief.workdir);
+            shell
+                .arg("-c")
+                .arg(&command.run)
+                .current_dir(brief.workdir)
+                .env(BASE_VAR, brief.base);
             shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
             process::in_own_group(&mut shell);
             let mut child = shell.spawn()?;
@@ -1701,13 +1931,14 @@ fn headline(feedback: &str) -> String {
     cut.rsplit_once(' ').map_or(cut.clone(), |(kept, _)| kept.to_owned())
 }
 
-fn with_environment(config: &str, environment: &str) -> String {
+fn with_section(config: &str, name: &str, body: &str) -> String {
+    let header = format!("[{name}]");
     let mut kept = Vec::new();
     let mut inside = false;
     for line in config.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
-            inside = trimmed == "[env]";
+            inside = trimmed == header;
         }
         if !inside {
             kept.push(line);
@@ -1716,7 +1947,18 @@ fn with_environment(config: &str, environment: &str) -> String {
     let kept = kept.join("\n");
     let kept = kept.trim_end();
     let gap = if kept.is_empty() { "" } else { "\n\n" };
-    format!("{kept}{gap}[env]\n{}\n", environment.trim_end())
+    format!("{kept}{gap}{header}\n{}\n", body.trim_end())
+}
+
+fn written_setup(text: &str) -> std::result::Result<(EnvConfig, BTreeMap<String, String>), String> {
+    let body: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with("```")).collect();
+    let mut table: toml::Table = toml::from_str(&body.join("\n")).map_err(|error| error.message().to_owned())?;
+    let commands = match table.remove("commands") {
+        Some(commands) => commands.try_into().map_err(|error: toml::de::Error| error.message().to_owned())?,
+        None => BTreeMap::new(),
+    };
+    let environment = table.try_into().map_err(|error: toml::de::Error| error.message().to_owned())?;
+    Ok((environment, commands))
 }
 
 fn flow_files(dir: &Path) -> Vec<PathBuf> {
@@ -1748,4 +1990,37 @@ fn differing_flows(repo: &Path, workdir: &Path) -> Vec<PathBuf> {
     };
     let named = |file: PathBuf| file.file_name().map(|name| Path::new(FLOWS_PATH).join(name));
     flow_files(workdir).into_iter().filter(differs).filter_map(named).collect()
+}
+
+fn script_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.join(SCRIPTS_PATH)];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(relative) = path.strip_prefix(dir) {
+                found.push(relative.to_owned());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn copy_scripts(from: &Path, to: &Path) -> std::io::Result<()> {
+    for file in script_files(from) {
+        let target = to.join(&file);
+        if let Some(folder) = target.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::copy(from.join(&file), target)?;
+    }
+    Ok(())
+}
+
+fn differing_scripts(repo: &Path, workdir: &Path) -> Vec<PathBuf> {
+    let same = |file: &PathBuf| std::fs::read(repo.join(file)).ok() == std::fs::read(workdir.join(file)).ok();
+    script_files(workdir).into_iter().filter(|file| !same(file)).collect()
 }

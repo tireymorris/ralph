@@ -123,3 +123,56 @@ fn an_environment_that_is_not_valid_fails_the_run_after_a_few_tries() {
     assert!(state.error.unwrap().contains("environment"));
     assert_eq!(config(repo.path()), "");
 }
+
+#[test]
+fn the_scripts_setting_up_writes_are_saved_with_the_environment() {
+    let repo = git_repo();
+    let runner = MockRunner::with_lines(["x"])
+        .writing("environment", "up = \"sh .ralph/bin/up.sh\"\n")
+        .writing_file(".ralph/bin/up.sh", "true\n");
+    let engine = engine(repo.path(), &runner);
+
+    let run = set_up(&engine, true);
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert_eq!(std::fs::read_to_string(repo.path().join(".ralph/bin/up.sh")).unwrap(), "true\n");
+}
+
+#[test]
+fn setting_up_tries_the_checks_it_writes_and_saves_the_ones_that_pass() {
+    let repo = git_repo();
+    let written = "prepare = \"touch prepared\"\nup = \"true\"\n\n[commands]\ntest = \"test -f prepared\"\n";
+    let runner = MockRunner::with_lines(["x"]).writing("environment", written);
+    let engine = engine(repo.path(), &runner);
+
+    let run = set_up(&engine, true);
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let saved = config(repo.path());
+    assert!(
+        saved.contains("[commands]\ntest = \"test -f prepared\"") && saved.contains("prepare = \"touch prepared\""),
+        "{saved}"
+    );
+}
+
+#[test]
+fn a_check_that_fails_on_a_fresh_worktree_is_sent_back() {
+    let repo = git_repo();
+    let runner = MockRunner::with_lines(["x"]).writing_in_turn(
+        "environment",
+        [
+            "up = \"true\"\n\n[commands]\ntest = \"echo no such suite; exit 1\"\n",
+            "up = \"true\"\n",
+        ],
+    );
+    let engine = engine(repo.path(), &runner);
+
+    let run = set_up(&engine, true);
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let again = &runner.prompts()[1];
+    assert!(again.contains("The test check") && again.contains("no such suite"), "{again}");
+}

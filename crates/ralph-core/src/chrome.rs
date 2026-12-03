@@ -17,6 +17,9 @@ use crate::video;
 const POLL: Duration = Duration::from_millis(50);
 const SETTLE: Duration = Duration::from_millis(200);
 const LOADING: Duration = Duration::from_secs(5);
+const OPENING: Duration = Duration::from_secs(60);
+const LEAVING: &str = "window.ralphLeaving = true";
+const ARRIVED: &str = "window.ralphLeaving !== true && document.readyState !== 'loading'";
 const SCREENSHOT: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 const WINDOW: (u32, u32) = (1280, 900);
@@ -119,8 +122,18 @@ impl Drop for ChromePage {
 
 impl Page for ChromePage {
     fn visit(&mut self, url: &str) -> Result<(), String> {
-        let visited = self.tab.navigate_to(url).and_then(|tab| tab.wait_until_navigated());
-        visited.map(|_| ()).map_err(|error| format!("could not open {url}: {error}"))
+        let failed = |problem: String| format!("could not open {url}: {problem}");
+        let _ = self.tab.evaluate(LEAVING, false);
+        self.tab.navigate_to(url).map_err(|error| failed(error.to_string()))?;
+        let deadline = Instant::now() + OPENING;
+        while Instant::now() < deadline {
+            let arrived = self.tab.evaluate(ARRIVED, false).ok().and_then(|arrived| arrived.value);
+            if arrived.as_ref().and_then(serde_json::Value::as_bool) == Some(true) {
+                return Ok(());
+            }
+            std::thread::sleep(POLL);
+        }
+        Err(failed(format!("the page had not loaded after {}s", OPENING.as_secs())))
     }
 
     fn click(&mut self, target: &str) -> Result<(), String> {

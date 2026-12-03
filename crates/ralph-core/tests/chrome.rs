@@ -20,6 +20,11 @@ const PAGE: &str = r#"<!doctype html>
 <footer>served just now</footer>
 </body></html>"#;
 
+const BUSY: &str = r#"<!doctype html>
+<html><body><main>Always loading</main>
+<script>const poll = () => { for (let i = 0; i < 4; i++) fetch('/slow?' + Math.random()).then(i ? () => {} : poll); }; poll();</script>
+</body></html>"#;
+
 fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -28,9 +33,14 @@ fn serve() -> String {
             let mut stream = stream.unwrap();
             let mut request = [0; 2048];
             let read = stream.read(&mut request).unwrap_or(0);
-            let about = String::from_utf8_lossy(&request[..read]).starts_with("GET /about");
-            let body = if about {
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let body = if request.starts_with("GET /about") {
                 "<html><body><main>We make lists.</main></body></html>"
+            } else if request.starts_with("GET /busy") {
+                BUSY
+            } else if request.starts_with("GET /slow") {
+                std::thread::sleep(Duration::from_millis(300));
+                "ok"
             } else {
                 PAGE
             };
@@ -140,4 +150,25 @@ fn a_step_that_finds_nothing_says_what_it_looked_for() {
     assert!(picture.starts_with(b"\x89PNG"));
     assert!(click.contains("Delete everything"), "{click}");
     assert!(wait.contains("#missing") && wait.contains("0.3s"), "{wait}");
+}
+
+#[test]
+fn a_page_that_never_stops_loading_things_can_still_be_visited_and_left() {
+    let Some(chrome) = chrome() else { return };
+    let url = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let flow = flow::parse(
+        "two",
+        "[[step]]\nvisit = \"/busy\"\n[[step]]\nwait_for = \"Always loading\"\n[[step]]\nvisit = \"/about\"\n[[step]]\nwait_for = \"We make lists.\"\n",
+    )
+    .unwrap();
+    let target = Target {
+        url: Some(&url),
+        dir: dir.path(),
+        vars: Vec::new(),
+    };
+
+    let recording = flow::record(&flow, &target, &chrome, &dir.path().join("demo"));
+
+    assert_eq!(recording.replay.failure, None);
 }
