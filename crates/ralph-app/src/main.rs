@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ralph_app::app::{App, Message};
-use ralph_app::view::{WINDOW, theme, view};
+use ralph_app::view::{WINDOW, shortcut, theme, view};
 use ralph_core::engine::Engine;
 use ralph_core::workspace::CONFIG_DIR_ENV;
 
@@ -19,10 +19,11 @@ Usage: ralph [REPOSITORY]
 Opens the app on REPOSITORY, or on the current folder when it is a git repository, or on the
 repository you last had open. Everything else happens in the window:
 
-  New change   say what to build; Ralph asks, designs, builds test first and checks its work
-  Changes      follow one, answer its questions, approve or send back what it shows you
-  Settings     let Ralph work out how to start your app, and see its flows and checks
-  Steps        rename, reorder, add and remove the steps, and change what each agent is told
+  New change     describe what to build
+  Changes        follow a change through its four stages and review each one:
+                 a mock of it, the plan, the build, and the result before publishing
+  Settings       let Ralph work out how to start your app; see its flows and checks
+  Instructions   change the wording Ralph gives its agents at each step
 
   -h, --help      Print this help
   -V, --version   Print the version";
@@ -74,12 +75,18 @@ fn main() -> ExitCode {
         .window(window())
         .subscription(|app| {
             let refresh = iced::time::every(REFRESH).map(|_| Message::Tick);
+            let mut listening = vec![refresh];
             if app.playing() {
                 let beat = if app.frame().is_some() { FRAME } else { BEAT };
-                iced::Subscription::batch([refresh, iced::time::every(beat).map(|_| Message::Beat)])
-            } else {
-                refresh
+                listening.push(iced::time::every(beat).map(|_| Message::Beat));
             }
+            if app.expanded() {
+                listening.push(iced::keyboard::listen().filter_map(|event| match event {
+                    iced::keyboard::Event::KeyPressed { key, .. } => shortcut(&key),
+                    _ => None,
+                }));
+            }
+            iced::Subscription::batch(listening)
         })
         .run();
     match result {

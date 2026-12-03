@@ -9,7 +9,7 @@ use ralph_app::app::{App, Message, Tab};
 use ralph_app::view::{WINDOW, theme, view};
 use ralph_core::engine::Engine;
 
-const USAGE: &str = "usage: drive REPO PICTURE.png (look | steps | settings | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | answer A... | note TEXT | stop)";
+const USAGE: &str = "usage: drive REPO PICTURE.png (look | instructions | settings | expand [N] | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | note TEXT | stop)";
 
 fn shoot(app: &App, path: &PathBuf) {
     let _ = std::fs::remove_file(path);
@@ -33,15 +33,21 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
-    let rest: Vec<String> = args.collect();
-    let said = rest.join(" ");
+    let said = args.collect::<Vec<String>>().join(" ");
     let mut app = App::new(Engine::open(std::path::absolute(repo).unwrap()));
     let before = app.waiting().cloned();
     let mut waits = true;
     match action.as_str() {
         "look" => waits = false,
-        "steps" => {
-            app.update(Message::TabSelected(Tab::Steps));
+        "instructions" => {
+            app.update(Message::TabSelected(Tab::Instructions));
+            waits = false;
+        }
+        "expand" => {
+            app.update(Message::ExpandToggled);
+            for _ in 0..said.parse().unwrap_or(0) {
+                app.update(Message::ShotStepped(true));
+            }
             waits = false;
         }
         "settings" => {
@@ -71,12 +77,6 @@ fn main() {
         "revise" => {
             app.update(Message::FeedbackChanged(said));
             app.update(Message::RevisePressed);
-        }
-        "answer" => {
-            for (index, answer) in rest.into_iter().enumerate() {
-                app.update(Message::AnswerChanged(index, answer));
-            }
-            app.update(Message::AnswersSubmitted);
         }
         "note" => {
             app.update(Message::NoteChanged(said));

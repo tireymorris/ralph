@@ -33,7 +33,9 @@ impl Entry {
             Event::PhaseStarted { phase, .. } => (Tone::Phase, phase.clone()),
             Event::Output { text } if text.starts_with("skipped:") => (Tone::Quiet, described),
             Event::Output { .. } => (Tone::Plain, described),
-            Event::RunCompleted | Event::Approved { .. } | Event::DifferencesAccepted { .. } => (Tone::Good, described),
+            Event::RunCompleted => (Tone::Good, "Done".to_owned()),
+            Event::Approved { artifact, .. } => (Tone::Good, format!("You approved {}", reviewed(artifact))),
+            Event::DifferencesAccepted { .. } => (Tone::Good, described),
             Event::PullRequestOpened { .. } | Event::DemoUploaded { .. } => (Tone::Good, described),
             Event::CheckFinished { passed, expect, .. } => {
                 let as_expected = *passed == (*expect == Expect::Pass);
@@ -63,13 +65,23 @@ impl Entry {
             }
             Event::DemoRecorded { .. } => (Tone::Bad, first_line()),
             Event::RunFailed { .. } | Event::RunCancelled | Event::CancelRequested => (Tone::Bad, described),
-            Event::ApprovalRequested { .. } => (Tone::Wait, first_line()),
+            Event::ApprovalRequested { artifact, .. } => (Tone::Wait, format!("Waiting for you to review {}", reviewed(artifact))),
             Event::RevisionRequested { .. } | Event::RecoveryStarted { .. } | Event::Steered { .. } | Event::FollowUpRequested { .. } => {
                 (Tone::Wait, described)
             }
             _ => (Tone::Quiet, described),
         };
         Some(Self { tone, text })
+    }
+}
+
+fn reviewed(artifact: &str) -> String {
+    match artifact {
+        "tour" | "differences" => "the result".to_owned(),
+        "environment" => "the setup".to_owned(),
+        _ if artifact.starts_with("pull-request") => "the pull requests".to_owned(),
+        _ if artifact.starts_with("slice ") => artifact.to_owned(),
+        _ => format!("the {artifact}"),
     }
 }
 
@@ -191,7 +203,7 @@ pub fn slices(slices: &[SliceState]) -> Section {
         ..Row::default()
     });
     Section {
-        title: "Slices",
+        title: "Build",
         rows: rows.collect(),
     }
 }
@@ -223,7 +235,7 @@ pub fn flows(flows: &[FlowState], compared: bool) -> Section {
         }
     });
     Section {
-        title: "Flow results",
+        title: "Flows",
         rows: rows.collect(),
     }
 }
@@ -249,7 +261,7 @@ pub fn differences(differences: &[Sorted]) -> Section {
         }
     });
     Section {
-        title: "Differences",
+        title: "Before and after",
         rows: rows.collect(),
     }
 }

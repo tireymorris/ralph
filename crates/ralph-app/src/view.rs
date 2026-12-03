@@ -6,28 +6,30 @@ use iced::widget::{
     Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_editor,
     text_input,
 };
-use iced::{Background, Border, Center, Color, ContentFit, Element, Fill, FillPortion, Font, Length, Padding, Theme, theme};
+use iced::{
+    Background, Border, Center, Color, ContentFit, Element, Fill, FillPortion, Font, Length, Padding, Shadow, Theme, Vector, theme,
+};
 use ralph_core::fragments::FragmentSource;
-use ralph_core::pipeline::RawPhase;
 use ralph_core::present;
-use ralph_core::state::{RunState, Waiting};
+use ralph_core::state::{RunState, Status, Waiting};
 
 use crate::app::{App, Entry, Message, RunRow, Step, Tab, Tone};
 
-pub const WINDOW: (f32, f32) = (1280.0, 820.0);
+pub const WINDOW: (f32, f32) = (1320.0, 860.0);
 
-const INK: Color = Color::from_rgb8(0xE7, 0xE9, 0xEE);
-const MUTED: Color = Color::from_rgb8(0x8B, 0x91, 0x9E);
-const FAINT: Color = Color::from_rgb8(0x5A, 0x60, 0x6D);
-const CANVAS: Color = Color::from_rgb8(0x0D, 0x0E, 0x11);
-const SIDEBAR: Color = Color::from_rgb8(0x09, 0x0A, 0x0C);
-const SURFACE: Color = Color::from_rgb8(0x15, 0x17, 0x1C);
-const RAISED: Color = Color::from_rgb8(0x1D, 0x20, 0x27);
-const LINE: Color = Color::from_rgb8(0x25, 0x29, 0x32);
-const ACCENT: Color = Color::from_rgb8(0x7C, 0x8B, 0xFF);
-const GOOD: Color = Color::from_rgb8(0x3F, 0xCF, 0x8E);
-const WARN: Color = Color::from_rgb8(0xF2, 0xA6, 0x3B);
-const BAD: Color = Color::from_rgb8(0xF0, 0x61, 0x6D);
+const INK: Color = Color::from_rgb8(0xEC, 0xED, 0xF1);
+const MUTED: Color = Color::from_rgb8(0x9A, 0x9F, 0xAC);
+const FAINT: Color = Color::from_rgb8(0x62, 0x67, 0x74);
+const CANVAS: Color = Color::from_rgb8(0x0E, 0x0F, 0x13);
+const SIDEBAR: Color = Color::from_rgb8(0x0A, 0x0B, 0x0E);
+const SURFACE: Color = Color::from_rgb8(0x16, 0x18, 0x1E);
+const RAISED: Color = Color::from_rgb8(0x1F, 0x22, 0x2A);
+const LINE: Color = Color::from_rgb8(0x26, 0x2A, 0x33);
+const ACCENT: Color = Color::from_rgb8(0x8B, 0x93, 0xFF);
+const GOOD: Color = Color::from_rgb8(0x45, 0xD4, 0x94);
+const WARN: Color = Color::from_rgb8(0xF4, 0xB0, 0x4E);
+const BAD: Color = Color::from_rgb8(0xF2, 0x6B, 0x76);
+const BLACK: Color = Color::from_rgb8(0x05, 0x05, 0x07);
 
 const TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 const THUMB: (f32, f32) = (112.0, 70.0);
@@ -37,17 +39,23 @@ const TOOL: &str = "tool: ";
 const LATEST_CHARS: usize = 110;
 const DEMO_STOP: &str = "The demo";
 const PULL_REQUEST: &str = "pull-request";
-const PROTOTYPE: &str = "prototype";
+const PROPOSAL: &str = "proposal";
+const PLAN: &str = "plan";
+const TOUR: &str = "tour";
+const DIFFERENCES: &str = "differences";
+const ENVIRONMENT: &str = "environment";
 const COMPACT_ACTIVITY: f32 = 190.0;
-const SIDEBAR_WIDTH: f32 = 264.0;
+const SIDEBAR_WIDTH: f32 = 272.0;
 const DETAILS_WIDTH: f32 = 320.0;
 const PAGE_WIDTH: f32 = 720.0;
-const STEPS_WIDTH: f32 = 300.0;
+const LIST_WIDTH: f32 = 280.0;
 const TOUR_WIDTH: f32 = 250.0;
-const COMPOSER_HEIGHT: f32 = 96.0;
-const FEEDBACK_HEIGHT: f32 = 64.0;
-const SUBMIT_HINT: &str = "⌘↩ to send";
+const COMPOSER_HEIGHT: f32 = 112.0;
+const FEEDBACK_HEIGHT: f32 = 44.0;
+const BADGE: f32 = 22.0;
+const SUBMIT_HINT: &str = "⌘↩ to start";
 const SHARED: &str = "Shared: ";
+const VIEWER_KEYS: &str = "← → step through   space plays   esc closes";
 
 pub fn theme() -> Theme {
     Theme::custom(
@@ -63,16 +71,29 @@ pub fn theme() -> Theme {
     )
 }
 
+pub fn shortcut(pressed: &Key) -> Option<Message> {
+    match pressed {
+        Key::Named(key::Named::Escape) => Some(Message::Escaped),
+        Key::Named(key::Named::ArrowLeft) => Some(Message::ShotStepped(false)),
+        Key::Named(key::Named::ArrowRight) => Some(Message::ShotStepped(true)),
+        Key::Named(key::Named::Space) => Some(Message::PlayToggled),
+        _ => None,
+    }
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
-    let inset = Padding::new(24.0).top(24.0_f32.max(12.0 + TITLEBAR));
+    let inset = Padding::new(28.0).top(28.0_f32.max(12.0 + TITLEBAR));
     if !app.is_repository() {
         return container(welcome(app)).padding(inset).center(Fill).into();
+    }
+    if app.expanded() {
+        return lightbox(app);
     }
     let page = match (app.tab(), app.selected_state()) {
         (Tab::Runs, Some(state)) => run_view(app, state),
         (Tab::Runs | Tab::New, _) => new_page(app),
         (Tab::Repository, _) => settings_page(app),
-        (Tab::Steps, _) => steps_page(app),
+        (Tab::Instructions, _) => instructions_page(app),
     };
     row![sidebar(app), container(page).padding(inset).width(Fill).height(Fill)].into()
 }
@@ -84,23 +105,26 @@ fn folder_name(path: &Path) -> String {
 
 fn welcome(app: &App) -> Element<'_, Message> {
     let open = button(text("Open a repository").size(14))
-        .padding([10, 18])
+        .padding([11, 20])
         .style(|_, status| solid(ACCENT, status))
         .on_press(Message::OpenPressed);
     let mut content = column![
-        text("Ralph").size(28),
-        text("Describe a change and Ralph designs it, builds it test first, checks it in your running app and opens the pull requests. Pick the git repository to work in.")
-            .size(14)
+        text("Ralph").size(34),
+        text("Describe a change. Ralph shows you a mock, plans the code, builds it test first and opens draft pull requests.")
+            .size(15)
             .color(MUTED)
             .align_x(Center),
         open,
     ]
-    .spacing(14)
+    .spacing(16)
     .align_x(Center)
-    .max_width(480);
+    .max_width(460);
+    if let Some(error) = app.error() {
+        content = content.push(text(error.to_owned()).size(13).color(BAD));
+    }
     let recents = app.recents();
     if !recents.is_empty() {
-        let list = recents.into_iter().fold(column![].spacing(4).width(Fill), |list, path| {
+        let list = recents.into_iter().fold(column![].spacing(2).width(Fill), |list, path| {
             let line = row![
                 text(folder_name(path)).size(13).width(Fill),
                 text(path.display().to_string()).size(11).color(FAINT)
@@ -110,7 +134,7 @@ fn welcome(app: &App) -> Element<'_, Message> {
             list.push(
                 button(line)
                     .width(Fill)
-                    .padding(10)
+                    .padding([9, 10])
                     .style(|_, status| toggle(false, status))
                     .on_press(Message::RepositoryPicked(Some(path.to_owned()))),
             )
@@ -125,45 +149,48 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         button(text(title).size(13))
             .padding([7, 10])
             .width(Fill)
-            .style(move |_, status| toggle(matches!(app.tab(), Tab::Repository | Tab::Steps), status))
+            .style(move |_, status| toggle(app.tab() == tab, status))
             .on_press(Message::TabSelected(tab))
     };
     let repository = button(
         row![
-            text(folder_name(Path::new(&app.repo_label()))).size(12).color(MUTED),
-            text("switch").size(11).color(FAINT)
+            text(folder_name(Path::new(&app.repo_label()))).size(13).width(Fill),
+            text("Change").size(11).color(FAINT)
         ]
         .spacing(8)
         .align_y(Center),
     )
-    .padding(0)
-    .style(button::text)
+    .padding([8, 10])
+    .width(Fill)
+    .style(|_, status| outline(INK, status))
     .on_press(Message::OpenPressed);
     let new = button(text("New change").size(13).width(Fill).align_x(Center))
-        .padding([8, 10])
+        .padding([9, 10])
         .width(Fill)
         .style(|_, status| solid(ACCENT, status))
         .on_press(Message::NewPressed);
     let viewing = app.tab() == Tab::Runs;
     let rows = app.run_rows();
     let runs: Element<'_, Message> = if rows.is_empty() {
-        container(text("Changes you start appear here.").size(12).color(FAINT))
+        container(text("Nothing yet. Changes you start show up here.").size(12).color(FAINT))
+            .padding([0, 10])
             .height(Fill)
             .into()
     } else {
         let cards = rows.into_iter().map(|run| run_card(run, viewing));
-        scroll(Column::with_children(cards).spacing(4)).spacing(6).height(Fill).into()
+        scroll(Column::with_children(cards).spacing(2)).spacing(6).height(Fill).into()
     };
     let content = column![
-        column![text("Ralph").size(22), repository].spacing(2),
+        text("Ralph").size(20),
+        repository,
         new,
-        heading("Changes"),
+        container(heading("Changes")).padding(Padding::ZERO.top(6).left(10)),
         runs,
-        place("Settings", Tab::Repository),
+        column![place("Settings", Tab::Repository), place("Instructions", Tab::Instructions)].spacing(2),
     ]
-    .spacing(14);
+    .spacing(12);
     container(content)
-        .padding(Padding::new(16.0).top(16.0 + TITLEBAR))
+        .padding(Padding::new(14.0).top(16.0 + TITLEBAR))
         .width(SIDEBAR_WIDTH)
         .height(Fill)
         .style(|_| container::Style {
@@ -177,7 +204,7 @@ fn run_card<'a>(run: RunRow, viewing: bool) -> Element<'a, Message> {
     let (label, color) = status_look(run.status);
     let selected = run.selected && viewing;
     let content = column![
-        text(clipped(&run.prompt, 64)).size(13),
+        text(clipped(&run.prompt, 58)).size(13).color(if selected { INK } else { MUTED }),
         row![
             dot(color),
             text(label).size(11).color(color).width(Fill),
@@ -200,26 +227,22 @@ fn new_page(app: &App) -> Element<'_, Message> {
         .placeholder("Add a CSV export to the orders page")
         .on_action(Message::PromptEdited)
         .key_binding(|press| submits(press, Message::StartPressed))
-        .padding(12)
+        .padding(14)
         .size(15)
         .min_height(COMPOSER_HEIGHT)
         .style(editing);
     let start = button(text("Start").size(14))
-        .padding([11, 22])
+        .padding([10, 22])
         .style(|_, status| solid(ACCENT, status))
-        .on_press(Message::StartPressed);
+        .on_press_maybe((!app.prompt().trim().is_empty()).then_some(Message::StartPressed));
     let option = |label: &'static str, on: bool, toggled: fn(bool) -> Message| {
         checkbox(on).label(label).size(16).text_size(13).style(tick).on_toggle(toggled)
     };
     let mut composer = column![
-        text("What should Ralph build?").size(22),
-        text("Say it the way you would to a teammate. Ralph asks about anything it cannot work out, shows you the design before building, and opens draft pull requests at the end.")
-            .size(13)
-            .color(MUTED),
         input,
         row![
-            option("Don't stop for questions or approvals", app.auto(), Message::AutoToggled),
-            option("Check in with me after each slice", app.pause(), Message::PauseToggled),
+            option("Run without stopping for my approval", app.auto(), Message::AutoToggled),
+            option("Pause after each pull request", app.pause(), Message::PauseToggled),
             space::horizontal(),
             text(SUBMIT_HINT).size(12).color(FAINT),
             start
@@ -227,48 +250,57 @@ fn new_page(app: &App) -> Element<'_, Message> {
         .spacing(20)
         .align_y(Center),
     ]
-    .spacing(12);
+    .spacing(14);
     if let Some(error) = app.error() {
         composer = composer.push(text(error.to_owned()).size(13).color(BAD));
     }
-    let mut page = column![card(composer)].spacing(12).max_width(PAGE_WIDTH);
+    let intro = column![
+        text("What do you want to change?").size(26),
+        text("Write it the way you'd tell a teammate. You approve a mock and a plan before Ralph writes the real code, and nothing is published until you say so.")
+            .size(14)
+            .color(MUTED),
+    ]
+    .spacing(8);
+    let mut page = column![intro, card(composer)].spacing(18).max_width(PAGE_WIDTH);
     if app.environment_lines().is_empty() {
         page = page.push(setup_card(app, false));
     }
-    container(page).center_x(Fill).padding(Padding::ZERO.top(48)).into()
+    container(page).center_x(Fill).padding(Padding::ZERO.top(56)).into()
 }
 
 fn setup_card(app: &App, done: bool) -> Element<'_, Message> {
-    let hint = text_input(
-        "Optional: anything Ralph should know, like \"start it the way bin/dev does\"",
-        app.setup_hint(),
-    )
-    .on_input(Message::SetupHintChanged)
-    .on_submit(Message::SetupPressed)
-    .padding(9)
-    .style(field);
-    let action = if done { "Redo setup" } else { "Set up" };
-    let go = button(text(action).size(14)).padding([9, 16]).on_press(Message::SetupPressed);
+    let hint = text_input("Optional: a hint, like \"start it the way bin/dev does\"", app.setup_hint())
+        .on_input(Message::SetupHintChanged)
+        .on_submit(Message::SetupPressed)
+        .padding(10)
+        .style(field);
+    let action = if done { "Set up again" } else { "Set up" };
+    let go = button(text(action).size(14)).padding([10, 16]).on_press(Message::SetupPressed);
     let go = if done {
         go.style(|_, status| outline(INK, status))
     } else {
         go.style(|_, status| solid(ACCENT, status))
     };
-    let mut content = column![heading("Starting your app")].spacing(12);
+    let mut content = column![].spacing(12);
     if done {
-        content = content.push(pairs(app.environment_lines(), true));
+        content = content
+            .push(titled("Your app", "How Ralph starts your app to try a change in it."))
+            .push(pairs(app.environment_lines(), true));
     } else {
-        content = content.push(
-            text("Ralph doesn't know how to start your app yet, so it can't check its work in it or record a demo. Set up reads the repository, works out how to start it, tries that, and asks you before saving.")
-                .size(13)
-                .color(MUTED),
-        );
+        content = content.push(titled(
+            "Ralph can't start your app yet",
+            "Until it can, it has no way to show you a mock, record a demo or compare before and after. Set up reads the repository, tries starting the app, and asks you before saving anything.",
+        ));
     }
     content = content.push(row![hint, go].spacing(8));
     if let Some(error) = app.error().filter(|_| done) {
         content = content.push(text(error.to_owned()).size(13).color(BAD));
     }
     card(content).into()
+}
+
+fn titled<'a>(title: &'a str, about: &'a str) -> Column<'a, Message> {
+    column![text(title).size(15), text(about).size(13).color(MUTED)].spacing(4)
 }
 
 fn pairs(lines: &[String], code: bool) -> Column<'_, Message> {
@@ -279,17 +311,38 @@ fn pairs(lines: &[String], code: bool) -> Column<'_, Message> {
         } else {
             text(detail).size(13)
         };
-        list.push(row![text(name).size(13).width(104), detail.color(MUTED).width(Fill)].spacing(10))
+        list.push(row![text(name).size(13).color(MUTED).width(104), detail.color(INK).width(Fill)].spacing(10))
     })
+}
+
+fn doing(phase: &str) -> &'static str {
+    match phase {
+        "setup" => "Working out how to start your app",
+        "proposal" => "Mocking the change",
+        "plan" => "Planning the code",
+        "tests" => "Writing the tests",
+        "red" => "Checking the tests fail first",
+        "implement" => "Writing the code",
+        "checks" => "Running the checks",
+        "review" => "Reviewing the code",
+        "recheck" => "Running the checks again",
+        "result" => "Comparing before and after",
+        "publish" => "Opening the pull requests",
+        _ => "Working",
+    }
 }
 
 fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
     let (label, color) = status_look(state.status.label());
     let mut facts = row![pill(label, color)].spacing(10).align_y(Center);
-    if let Some(branch) = &state.branch {
-        facts = facts.push(text(branch.as_str()).size(12).font(Font::MONOSPACE).color(MUTED));
+    let busy = matches!(state.status, Status::Running | Status::Pending);
+    if let Some(phase) = app.step_name().filter(|_| busy) {
+        facts = facts.push(text(doing(phase)).size(13).color(MUTED));
     }
-    let mut header = row![column![text(clipped(&state.prompt, 120)).size(18), facts].spacing(6).width(Fill)]
+    if let Some(branch) = &state.branch {
+        facts = facts.push(text(branch.as_str()).size(11).font(Font::MONOSPACE).color(FAINT));
+    }
+    let mut header = row![column![text(clipped(&state.prompt, 110)).size(20), facts].spacing(8).width(Fill)]
         .spacing(12)
         .align_y(Center);
     if app.can_cancel() {
@@ -299,22 +352,24 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
             .on_press(Message::CancelPressed);
         header = header.push(cancel);
     }
-    let stages = Row::with_children(app.stages().into_iter().map(|(name, step)| chip(name.to_owned(), step))).spacing(2);
 
     let mut main = column![].spacing(16).width(Fill).height(Fill);
     if let Some(error) = &state.error {
-        main = main.push(card(text(error.as_str()).size(13).color(BAD)));
+        main = main.push(card(titled("This change stopped", error.as_str())).style(|_| raised(Color { a: 0.5, ..BAD })));
     }
     if let Some(error) = app.error() {
         main = main.push(text(error.to_owned()).size(13).color(BAD));
     }
-    let asking = app.waiting().is_some();
-    match app.waiting() {
-        Some(Waiting::Answers { questions, .. }) => main = main.push(question_form(questions, app.answers())),
-        Some(Waiting::Approval { artifact, .. }) => main = main.push(review_form(app, artifact)),
-        None => main = main.push(note_form(app)),
+    let reviewing = match app.waiting() {
+        Some(Waiting::Approval { artifact, .. }) => {
+            main = main.push(review_form(app, artifact));
+            true
+        }
+        None => false,
+    };
+    if !reviewing && let Some(outcome) = outcome(state) {
+        main = main.push(outcome);
     }
-    let reviewing = matches!(app.waiting(), Some(Waiting::Approval { .. }));
     let showing = match viewer(app).filter(|_| !reviewing) {
         Some(viewer) => {
             main = main.push(card(column![heading("Demo"), viewer].spacing(10)).height(Fill));
@@ -322,10 +377,10 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         }
         None => false,
     };
-    let quiet = asking || showing;
+    let quiet = reviewing || showing;
     if quiet {
         let latest = app.log().last().map(|entry| clipped(&entry.text, LATEST_CHARS)).unwrap_or_default();
-        let label = if app.details_open() { "Hide details" } else { "Show details" };
+        let label = if app.details_open() { "Hide activity" } else { "Show activity" };
         let toggle = button(text(label).size(12).color(MUTED))
             .padding([4, 8])
             .style(button::text)
@@ -336,80 +391,99 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
                 .align_y(Center),
         );
     }
-    let open = !quiet || app.details_open();
-    if open {
+    if !quiet || app.details_open() {
         main = main.push(activity(app.log(), quiet, reviewing));
+    }
+    if !reviewing {
+        main = main.push(note_form(app));
     }
     let mut body = row![main].spacing(16).height(Fill);
     if let Some(details) = details(app).filter(|_| app.details_open() || !quiet) {
         body = body.push(details);
     }
-    column![header, stages, body].spacing(14).height(Fill).into()
+    column![header, stepper(app.stages()), body].spacing(18).height(Fill).into()
+}
+
+fn outcome(state: &RunState) -> Option<Element<'_, Message>> {
+    if state.status != Status::Completed || state.setup.is_some() {
+        return None;
+    }
+    let content = if state.pull_requests.is_empty() {
+        let branch = state.branch.as_deref().unwrap_or_default();
+        column![
+            text("Built, not published").size(15),
+            text("The work is committed in this repository. Follow up below to keep going from here.")
+                .size(13)
+                .color(MUTED),
+            text(branch.to_owned()).size(12).font(Font::MONOSPACE).color(INK),
+        ]
+    } else {
+        let noun = if state.pull_requests.len() == 1 {
+            "Draft pull request opened"
+        } else {
+            "Draft pull requests opened"
+        };
+        let links = state.pull_requests.iter().map(|url| link(url.as_str(), url));
+        column![text(noun).size(15), Column::with_children(links).spacing(6)]
+    };
+    Some(card(content.spacing(8)).style(|_| raised(Color { a: 0.4, ..GOOD })).into())
+}
+
+fn stepper<'a>(stages: Vec<(&'static str, Step)>) -> Element<'a, Message> {
+    let count = stages.len();
+    let mut line = row![].spacing(10).align_y(Center);
+    for (index, (name, step)) in stages.into_iter().enumerate() {
+        let (edge, fill, number, ink) = match step {
+            Step::Done => (Color::TRANSPARENT, tint(GOOD), GOOD, MUTED),
+            Step::Current => (Color::TRANSPARENT, ACCENT, CANVAS, INK),
+            Step::Failed => (Color::TRANSPARENT, BAD, CANVAS, INK),
+            Step::Pending => (LINE, Color::TRANSPARENT, FAINT, FAINT),
+        };
+        let badge = container(text(format!("{}", index + 1)).size(11).color(number))
+            .center_x(BADGE)
+            .center_y(BADGE)
+            .style(move |_| container::Style {
+                background: Some(fill.into()),
+                border: Border {
+                    color: edge,
+                    width: 1.0,
+                    radius: (BADGE / 2.0).into(),
+                },
+                ..container::Style::default()
+            });
+        line = line.push(row![badge, text(name).size(13).color(ink)].spacing(8).align_y(Center));
+        if index + 1 < count {
+            let reached = if step == Step::Done { Color { a: 0.45, ..GOOD } } else { LINE };
+            line = line.push(
+                container(space::horizontal())
+                    .width(Fill)
+                    .height(1)
+                    .style(move |_| container::Style {
+                        background: Some(reached.into()),
+                        ..container::Style::default()
+                    }),
+            );
+        }
+    }
+    line.into()
 }
 
 fn note_form(app: &App) -> Element<'_, Message> {
     let (hint, action) = if app.can_cancel() {
-        ("Tell Ralph something to keep in mind from here on", "Send note")
+        ("Tell Ralph something to keep in mind from here on", "Send")
     } else {
-        ("Ask for more, or say how to pick this back up", "Follow up")
+        ("Ask for more, or say what to fix, and Ralph picks this change back up", "Follow up")
     };
     let note = text_input(hint, app.note())
         .on_input(Message::NoteChanged)
         .on_submit(Message::NotePressed)
-        .padding(9)
+        .padding(10)
         .style(field);
     let send = button(text(action).size(14))
-        .padding([9, 14])
+        .padding([10, 16])
         .style(|_, status| outline(INK, status))
-        .on_press(Message::NotePressed);
+        .on_press_maybe((!app.note().trim().is_empty()).then_some(Message::NotePressed));
     row![note, send].spacing(8).into()
-}
-
-fn chip<'a>(name: String, step: Step) -> Element<'a, Message> {
-    let (mark, ink, fill) = match step {
-        Step::Done => (GOOD, MUTED, Color::TRANSPARENT),
-        Step::Current => (ACCENT, INK, tint(ACCENT)),
-        Step::Failed => (BAD, INK, tint(BAD)),
-        Step::Pending => (LINE, FAINT, Color::TRANSPARENT),
-    };
-    container(row![dot(mark), text(name).size(12).color(ink)].spacing(6).align_y(Center))
-        .padding([4, 9])
-        .style(move |_| container::Style {
-            background: Some(fill.into()),
-            border: Border {
-                radius: 999.0.into(),
-                ..Border::default()
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-fn question_form<'a>(questions: &'a [String], answers: &'a [String]) -> Element<'a, Message> {
-    let form = questions
-        .iter()
-        .zip(answers)
-        .enumerate()
-        .fold(column![].spacing(8), |form, (index, (question, answer))| {
-            form.push(text(format!("{}. {question}", index + 1)).size(14)).push(
-                text_input("Your answer", answer)
-                    .on_input(move |answer| Message::AnswerChanged(index, answer))
-                    .on_submit(Message::AnswersSubmitted)
-                    .padding(9)
-                    .style(field),
-            )
-        });
-    let send = button(text("Send answers").size(14))
-        .padding([9, 16])
-        .style(|_, status| solid(ACCENT, status))
-        .on_press(Message::AnswersSubmitted);
-    let content = column![
-        attention("Ralph has questions before it designs this"),
-        scroll(form).width(Fill),
-        row![space::horizontal(), send],
-    ]
-    .spacing(12);
-    card(content).style(|_| raised(Color { a: 0.55, ..WARN })).into()
 }
 
 fn prose() -> markdown::Settings {
@@ -456,17 +530,11 @@ fn tour(app: &App) -> Option<Element<'_, Message>> {
             .into()
     });
     let list = scroll(Column::with_children(list).spacing(2)).width(TOUR_WIDTH).height(Fill);
-    let step = |label: &'static str, forward: bool, enabled: bool| {
-        button(text(label).size(12))
-            .padding([5, 10])
-            .style(|_, status| outline(INK, status))
-            .on_press_maybe(enabled.then_some(Message::StopStepped(forward)))
-    };
     let bar = row![
         text(heading.as_str()).size(17).width(Fill),
         text(format!("{} of {}", current + 1, stops.len())).size(12).color(MUTED),
-        step("Back", false, current > 0),
-        step("Next", true, current + 1 < stops.len()),
+        control("Back", (current > 0).then_some(Message::StopStepped(false))),
+        control("Next", (current + 1 < stops.len()).then_some(Message::StopStepped(true))),
     ]
     .spacing(8)
     .align_y(Center);
@@ -485,52 +553,110 @@ fn tour(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
+struct Ask {
+    title: &'static str,
+    about: &'static str,
+    approve: &'static str,
+}
+
+fn ask(artifact: &str) -> Ask {
+    let (title, about, approve) = match artifact {
+        PROPOSAL => (
+            "Is this what you meant?",
+            "A quick mock, recorded in your app. None of it is final code, so say what's off before Ralph plans the real thing.",
+            "Looks right",
+        ),
+        PLAN => (
+            "Review the plan",
+            "How Ralph will build it, and the pull requests it will open. Approving starts the build.",
+            "Approve and build",
+        ),
+        TOUR => (
+            "Review the change",
+            "A walk through what was built, starting with the demo. Approve it and you choose whether to publish.",
+            "Approve",
+        ),
+        DIFFERENCES => (
+            "Review what changed on screen",
+            "Ralph replayed your app before and after the change. This is everything that came out different.",
+            "Approve",
+        ),
+        ENVIRONMENT => (
+            "Save this setup?",
+            "Ralph started your app this way and it worked. Saving writes it to .ralph in this repository.",
+            "Save setup",
+        ),
+        _ if artifact.starts_with(PULL_REQUEST) => (
+            "Open the pull requests?",
+            "Ralph pushes the branches and opens these as drafts. Nothing leaves your machine until you do.",
+            "Open pull requests",
+        ),
+        _ => (
+            "Ready for the next pull request?",
+            "This one is built and passing. Have a look before Ralph starts the next.",
+            "Continue",
+        ),
+    };
+    Ask { title, about, approve }
+}
+
 fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
-    let document = markdown::view_with(app.review().unwrap_or_default(), prose(), &Document);
-    let publishing = artifact == PULL_REQUEST;
+    let publishing = artifact.starts_with(PULL_REQUEST);
+    let asked = ask(artifact);
     let feedback = text_editor(app.critique())
-        .placeholder("What should change?")
+        .placeholder("Something off? Say what should change")
         .on_action(Message::FeedbackEdited)
         .key_binding(|press| submits(press, Message::RevisePressed))
-        .padding(9)
+        .padding(11)
         .size(14)
-        .height(FEEDBACK_HEIGHT)
+        .min_height(FEEDBACK_HEIGHT)
         .style(editing);
     let revise = button(text("Request changes").size(14))
-        .padding([9, 14])
+        .padding([11, 16])
         .style(|_, status| outline(INK, status))
-        .on_press(Message::RevisePressed);
-    let approve = button(text(if publishing { "Publish" } else { "Approve" }).size(14))
-        .padding([9, 18])
+        .on_press_maybe((!app.feedback().trim().is_empty()).then_some(Message::RevisePressed));
+    let approve = button(text(asked.approve).size(14))
+        .padding([11, 20])
         .style(|_, status| solid(GOOD, status))
         .on_press(Message::ApprovePressed);
     let mut actions = row![feedback, revise].spacing(8).align_y(iced::Bottom);
     if publishing {
         let later = button(text("Not now").size(14))
-            .padding([9, 14])
+            .padding([11, 16])
             .style(|_, status| outline(INK, status))
             .on_press(Message::DeclinePressed);
         actions = actions.push(later);
     }
     let actions = actions.push(approve);
-    let document = scroll(document).width(Fill).height(Fill);
-    let touring = tour(app);
-    let title = match artifact {
-        _ if touring.is_some() => "Review the change".to_owned(),
-        PROTOTYPE => "Does this look right?".to_owned(),
-        PULL_REQUEST => "Publish these pull requests?".to_owned(),
-        _ => format!("Review the {artifact}"),
-    };
-    let body: Element<'_, Message> = match (touring, viewer(app)) {
+    let document = scroll(markdown::view_with(app.review().unwrap_or_default(), prose(), &Document))
+        .width(Fill)
+        .height(Fill);
+    let body: Element<'_, Message> = match (tour(app), viewer(app)) {
         (Some(tour), _) => tour,
-        (None, Some(viewer)) => row![container(viewer).width(FillPortion(1)), container(document).width(FillPortion(1))]
-            .spacing(16)
+        (None, Some(viewer)) => row![container(viewer).width(FillPortion(3)), container(document).width(FillPortion(2))]
+            .spacing(20)
             .height(Fill)
             .into(),
         (None, None) => document.into(),
     };
-    let content = column![attention(title), body, actions].spacing(12);
-    card(content).height(Fill).style(|_| raised(Color { a: 0.55, ..WARN })).into()
+    let head = row![
+        container(dot(WARN)).padding([7, 0]),
+        column![text(asked.title).size(18), text(asked.about).size(13).color(MUTED)].spacing(4)
+    ]
+    .spacing(10);
+    let content = column![head, rule(), body, rule(), actions].spacing(14);
+    card(content)
+        .padding(20)
+        .height(Fill)
+        .style(|_| raised(Color { a: 0.5, ..WARN }))
+        .into()
+}
+
+fn rule<'a>() -> Container<'a, Message> {
+    container(space::horizontal()).width(Fill).height(1).style(|_| container::Style {
+        background: Some(LINE.into()),
+        ..container::Style::default()
+    })
 }
 
 struct Document;
@@ -548,24 +674,8 @@ impl<'a> markdown::Viewer<'a, Message> for Document {
         _lines: &'a [markdown::Text],
     ) -> Element<'a, Message> {
         let lines = code_lines(code, settings.code_size.0);
-        container(lines)
-            .padding(12)
-            .width(Fill)
-            .style(|_| container::Style {
-                background: Some(CANVAS.into()),
-                border: Border {
-                    color: LINE,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..container::Style::default()
-            })
-            .into()
+        container(lines).padding(12).width(Fill).style(|_| well(LINE)).into()
     }
-}
-
-fn attention<'a>(title: impl text::IntoFragment<'a>) -> Row<'a, Message> {
-    row![dot(WARN), text(title).size(15)].spacing(8).align_y(Center)
 }
 
 fn activity(log: &[Entry], compact: bool, brief: bool) -> Element<'_, Message> {
@@ -573,8 +683,12 @@ fn activity(log: &[Entry], compact: bool, brief: bool) -> Element<'_, Message> {
     let entries = log
         .iter()
         .filter(said)
-        .fold(column![].spacing(5), |list, entry| list.push(entry_line(entry)));
-    let feed = scroll(entries).width(Fill).height(Fill).anchor_bottom();
+        .fold(column![].spacing(6), |list, entry| list.push(entry_line(entry)));
+    let feed: Element<'_, Message> = if log.is_empty() {
+        container(text("Starting up…").size(13).color(FAINT)).height(Fill).into()
+    } else {
+        scroll(entries).width(Fill).height(Fill).anchor_bottom().into()
+    };
     let height = if compact { Length::Fixed(COMPACT_ACTIVITY) } else { Fill };
     card(column![heading("Activity"), feed].spacing(10)).height(height).into()
 }
@@ -586,8 +700,8 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
             .into()
     };
     match entry.tone {
-        Tone::Phase => container(text(entry.text.to_uppercase()).size(11).color(ACCENT))
-            .padding(Padding::ZERO.top(8))
+        Tone::Phase => container(text(doing(&entry.text)).size(12).color(ACCENT))
+            .padding(Padding::ZERO.top(10))
             .into(),
         Tone::Plain if entry.text.starts_with(TOOL) => text(clipped(&entry.text[TOOL.len()..], TOOL_CHARS))
             .size(11)
@@ -615,31 +729,60 @@ fn details(app: &App) -> Option<Element<'_, Message>> {
     Some(scroll(cards).width(DETAILS_WIDTH).height(Fill).into())
 }
 
+fn control<'a>(label: &'a str, message: Option<Message>) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .padding([6, 11])
+        .style(|_, status| outline(INK, status))
+        .on_press_maybe(message)
+        .into()
+}
+
+fn filmstrip<'a>(app: &App) -> Element<'a, Message> {
+    let selected = app.shot();
+    let thumbs = app.shots().into_iter().enumerate().map(|(index, shot)| {
+        let edge = if index == selected { ACCENT } else { LINE };
+        button(
+            container(image(shot.path).content_fit(ContentFit::Contain).width(THUMB.0).height(THUMB.1))
+                .padding(2)
+                .style(move |_| well(edge)),
+        )
+        .padding(0)
+        .style(button::text)
+        .on_press(Message::ShotSelected(index))
+        .into()
+    });
+    let bar = scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(4);
+    scrollable(Row::with_children(thumbs).spacing(6))
+        .direction(scrollable::Direction::Horizontal(bar))
+        .into()
+}
+
+fn playback<'a>(app: &App, count: usize) -> Vec<Element<'a, Message>> {
+    if count < 2 {
+        return Vec::new();
+    }
+    vec![
+        control("Back", Some(Message::ShotStepped(false))),
+        control(if app.playing() { "Pause" } else { "Play" }, Some(Message::PlayToggled)),
+        control("Next", Some(Message::ShotStepped(true))),
+    ]
+}
+
 fn viewer(app: &App) -> Option<Element<'_, Message>> {
     let shots = app.shots();
-    let transcript = app.transcript().map(|said| {
-        let lines = scroll(text(said).size(11).font(Font::MONOSPACE).color(MUTED)).width(Fill);
-        container(lines).padding(10).width(Fill).style(|_| well(LINE))
-    });
     let Some(current) = shots.get(app.shot()).cloned() else {
-        return transcript.map(|transcript| transcript.height(Fill).into());
-    };
-    let control = |label: &'static str, message: Message| {
-        button(text(label).size(12))
-            .padding([5, 10])
-            .style(|_, status| outline(INK, status))
-            .on_press(message)
+        let said = app.transcript()?;
+        let lines = scroll(text(said).size(11).font(Font::MONOSPACE).color(MUTED)).width(Fill);
+        return Some(container(lines).padding(12).width(Fill).height(Fill).style(|_| well(LINE)).into());
     };
     let showing = app.frame().cloned().unwrap_or_else(|| current.path.clone());
-    let mut bar = row![text(current.caption).size(12).color(MUTED).width(Fill)]
+    let bar = Row::with_children(playback(app, shots.len()))
+        .push(control("Full view", Some(Message::ExpandToggled)))
         .spacing(6)
         .align_y(Center);
-    if shots.len() > 1 {
-        bar = bar
-            .push(control("Back", Message::ShotStepped(false)))
-            .push(control(if app.playing() { "Pause" } else { "Play" }, Message::PlayToggled))
-            .push(control("Next", Message::ShotStepped(true)));
-    }
+    let bar = row![text(current.caption).size(12).color(MUTED).width(Fill), bar]
+        .spacing(10)
+        .align_y(Center);
     let picture = button(
         container(image(showing).content_fit(ContentFit::Contain).width(Fill).height(Fill))
             .padding(8)
@@ -650,36 +793,60 @@ fn viewer(app: &App) -> Option<Element<'_, Message>> {
     .width(Fill)
     .height(Fill)
     .style(button::text)
-    .on_press(Message::Opened(current.path.to_string_lossy().into_owned()));
-    let stage: Element<'_, Message> = match transcript {
-        Some(transcript) => row![
-            container(picture).width(FillPortion(3)),
-            transcript.width(FillPortion(2)).height(Fill)
-        ]
-        .spacing(10)
-        .height(Fill)
-        .into(),
-        None => picture.into(),
-    };
-    let mut content = column![bar, stage].spacing(10).height(Fill);
+    .on_press(Message::ExpandToggled);
+    let mut content = column![bar, picture].spacing(10).height(Fill);
     if shots.len() > 1 {
-        let selected = app.shot();
-        let thumbs = shots.into_iter().enumerate().map(|(index, shot)| {
-            let edge = if index == selected { ACCENT } else { LINE };
-            button(
-                container(image(shot.path).content_fit(ContentFit::Contain).width(THUMB.0).height(THUMB.1))
-                    .padding(2)
-                    .style(move |_| well(edge)),
-            )
-            .padding(0)
-            .style(button::text)
-            .on_press(Message::ShotSelected(index))
-            .into()
-        });
-        let bar = scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(4);
-        content = content.push(scrollable(Row::with_children(thumbs).spacing(6)).direction(scrollable::Direction::Horizontal(bar)));
+        content = content.push(filmstrip(app));
     }
     Some(content.into())
+}
+
+fn lightbox(app: &App) -> Element<'_, Message> {
+    let shots = app.shots();
+    let Some(current) = shots.get(app.shot()).cloned() else {
+        return space::horizontal().into();
+    };
+    let showing = app.frame().cloned().unwrap_or_else(|| current.path.clone());
+    let mut bar = row![
+        text(current.flow).size(15),
+        text(format!("{} of {}", app.shot() + 1, shots.len())).size(12).color(MUTED),
+        space::horizontal()
+    ]
+    .spacing(12)
+    .align_y(Center);
+    bar = playback(app, shots.len()).into_iter().fold(bar, Row::push);
+    if let Some(video) = app.video() {
+        bar = bar.push(control(
+            "Open the video",
+            Some(Message::Opened(video.to_string_lossy().into_owned())),
+        ));
+    }
+    bar = bar
+        .push(control(
+            "Open the file",
+            Some(Message::Opened(current.path.to_string_lossy().into_owned())),
+        ))
+        .push(
+            button(text("Close").size(12))
+                .padding([6, 14])
+                .style(|_, status| solid(INK, status))
+                .on_press(Message::Escaped),
+        );
+    let picture = container(image(showing).content_fit(ContentFit::Contain).width(Fill).height(Fill)).center(Fill);
+    let mut content = column![bar.spacing(6), picture].spacing(16).height(Fill);
+    if shots.len() > 1 {
+        content = content.push(container(filmstrip(app)).center_x(Fill));
+    }
+    content = content.push(container(text(VIEWER_KEYS).size(11).color(FAINT)).center_x(Fill));
+    container(content)
+        .padding(Padding::new(20.0).top(20.0_f32.max(8.0 + TITLEBAR)))
+        .width(Fill)
+        .height(Fill)
+        .style(|_| container::Style {
+            background: Some(BLACK.into()),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn submits(press: text_editor::KeyPress, message: Message) -> Option<text_editor::Binding<Message>> {
@@ -776,9 +943,9 @@ fn hue(tone: Tone) -> Color {
 
 fn settings_page<'a>(app: &'a App) -> Element<'a, Message> {
     let flows: Element<'_, Message> = if app.flow_lines().is_empty() {
-        text("None yet. A flow is something a person does in your app, step by step. Once Ralph can start your app, it writes flows as it builds and replays them all to check every change.")
+        text("None yet. Ralph writes one for each thing a change lets people do, and keeps it for next time.")
             .size(13)
-            .color(MUTED)
+            .color(FAINT)
             .into()
     } else {
         app.flow_lines()
@@ -788,302 +955,104 @@ fn settings_page<'a>(app: &'a App) -> Element<'a, Message> {
             })
             .into()
     };
-    let section = |title: &'static str, about: &'static str, body: Element<'a, Message>| {
-        card(column![column![heading(title), text(about).size(12).color(FAINT)].spacing(4), body].spacing(12))
-    };
+    let section =
+        |title: &'static str, about: &'static str, body: Element<'a, Message>| card(column![titled(title, about), body].spacing(12));
     let page = column![
-        settings_head(app),
+        page_head("Settings", "What Ralph knows about this repository."),
         setup_card(app, !app.environment_lines().is_empty()),
-        section("Flows", "What Ralph replays in your app before and after each change.", flows),
+        section(
+            "Flows",
+            "Things a person does in your app, step by step. Ralph replays them all before and after every change.",
+            flows
+        ),
         section(
             "Checks",
-            "The commands a change has to pass, found in this repository.",
+            "The commands a change has to pass, as found in this repository.",
             pairs(app.profile_lines(), true).into()
         ),
     ]
-    .spacing(12)
+    .spacing(14)
     .max_width(PAGE_WIDTH);
     scroll(container(page).center_x(Fill)).height(Fill).into()
 }
 
-fn settings_head(app: &App) -> Element<'_, Message> {
-    let part = |title: &'static str, tab: Tab| {
-        button(text(title).size(13))
-            .padding([6, 12])
-            .style(move |_, status| toggle(app.tab() == tab, status))
-            .on_press(Message::TabSelected(tab))
-    };
-    row![
-        text("Settings").size(22),
-        space::horizontal(),
-        part("Repository", Tab::Repository),
-        part("Steps", Tab::Steps)
-    ]
-    .spacing(6)
-    .align_y(Center)
-    .into()
+fn page_head<'a>(title: &'a str, about: &'a str) -> Column<'a, Message> {
+    column![text(title).size(26), text(about).size(14).color(MUTED)].spacing(6)
 }
 
-fn kind_look(kind: &str) -> (&'static str, &'static str) {
-    match kind {
-        "agent" => ("Agent", "An agent follows the instructions below."),
-        "ask" => (
-            "Questions",
-            "Asks you about anything it can't work out, then waits for your answers.",
-        ),
-        "prototype" => (
-            "Proposal",
-            "Mocks the change quickly and records it, so you see it before any real code.",
-        ),
-        "plan" => (
-            "Plan",
-            "Plans the code, has the plan reviewed, and splits it into small pull requests.",
-        ),
-        "slices" => ("Slices", "Splits the work into slices, one pull request each."),
-        "gate" => ("Check", "Runs the repository's commands and sends a wrong result back to an agent."),
-        "review" => ("Review", "An agent reviews the change and another fixes what it finds."),
-        "verify" => (
-            "Result",
-            "Replays every flow with the change and without it, then walks you through the change.",
-        ),
-        "demo" => ("Demo", "Records a demo of the flows this change added or changed."),
-        "publish" => ("Pull requests", "Pushes the branches and opens draft pull requests."),
-        _ => ("Step", ""),
-    }
-}
-
-fn steps_page(app: &App) -> Element<'_, Message> {
+fn instructions_page(app: &App) -> Element<'_, Message> {
     let viewed = app.viewed_fragment();
-    let titled = |name: &str| {
-        let known = app.fragment_rows().iter().find(|info| info.name == name);
-        known.map_or_else(
-            || name.to_owned(),
-            |info| info.title.strip_prefix(SHARED).unwrap_or(&info.title).to_owned(),
-        )
-    };
-    let instructions = |name: &str, inset: f32| -> Element<'_, Message> {
-        let selected = app.step_index().is_none() && viewed.is_some_and(|viewed| viewed.name == name);
-        let edited = app
-            .fragment_rows()
-            .iter()
-            .any(|info| info.name == name && info.source != FragmentSource::Builtin);
-        let mut line = row![text(titled(name)).size(12).width(Fill)].spacing(8).align_y(Center);
-        if edited {
-            line = line.push(pill("edited", ACCENT));
+    let entry = |info: &ralph_core::fragments::FragmentInfo| -> Element<'_, Message> {
+        let selected = viewed.is_some_and(|viewed| viewed.name == info.name);
+        let title = info.title.strip_prefix(SHARED).unwrap_or(&info.title).to_owned();
+        let mut line = row![text(title).size(13).width(Fill)].spacing(8).align_y(Center);
+        if info.source != FragmentSource::Builtin {
+            line = line.push(pill("Edited", ACCENT));
         }
-        container(
-            button(line)
-                .width(Fill)
-                .padding([5, 10])
-                .style(move |_, status| toggle(selected, status))
-                .on_press(Message::FragmentSelected(name.to_owned())),
-        )
-        .padding(Padding::ZERO.left(inset))
-        .into()
-    };
-    let mut used: Vec<&str> = Vec::new();
-    let mut list = column![heading("Steps, in order")].spacing(2);
-    for (index, step) in app.step_rows().iter().enumerate() {
-        let selected = app.step_index() == Some(index);
-        let (kind, _) = kind_look(&step.kind);
-        let note = if step.per_slice == Some(true) {
-            format!("{kind}, each slice")
-        } else {
-            kind.to_owned()
-        };
-        let line = row![
-            text(format!("{}", index + 1)).size(11).color(FAINT).width(18),
-            text(step.name.as_str()).size(13).width(Fill),
-            text(note).size(11).color(FAINT)
-        ]
-        .spacing(6)
-        .align_y(Center);
-        list = list.push(
-            button(line)
-                .width(Fill)
-                .padding([7, 10])
-                .style(move |_, status| toggle(selected, status))
-                .on_press(Message::StepSelected(index)),
-        );
-        used.extend(step.prompt.as_deref());
-        for helper in step.helpers() {
-            used.push(helper);
-            list = list.push(instructions(helper, 24.0));
-        }
-    }
-    let adds = app.addable().into_iter().map(|kind| {
-        button(text(kind_look(kind).0).size(12))
-            .padding([5, 10])
-            .style(|_, status| outline(INK, status))
-            .on_press(Message::StepAdded(kind))
+        button(line)
+            .width(Fill)
+            .padding([7, 10])
+            .style(move |_, status| toggle(selected, status))
+            .on_press(Message::FragmentSelected(info.name.clone()))
             .into()
-    });
-    let (shared, rest): (Vec<_>, Vec<_>) = app.fragment_rows().iter().partition(|info| info.title.starts_with(SHARED));
-    let other: Vec<_> = rest.into_iter().filter(|info| !used.contains(&info.name.as_str())).collect();
-    let mut list = column![
-        list,
-        heading("Add a step"),
-        Row::with_children(adds).spacing(6).wrap().vertical_spacing(6),
-        heading("Shared by several steps"),
-        Column::with_children(shared.into_iter().map(|info| instructions(&info.name, 0.0))).spacing(2),
+    };
+    let (shared, steps): (Vec<_>, Vec<_>) = app.fragment_rows().iter().partition(|info| info.title.starts_with(SHARED));
+    let list = column![
+        container(heading("Each step")).padding([0, 10]),
+        Column::with_children(steps.into_iter().map(entry)).spacing(2),
+        container(heading("Used by every step")).padding(Padding::ZERO.top(8).left(10)),
+        Column::with_children(shared.into_iter().map(entry)).spacing(2),
     ]
-    .spacing(10);
-    if !other.is_empty() {
-        list = list
-            .push(heading("Other instructions"))
-            .push(Column::with_children(other.into_iter().map(|info| instructions(&info.name, 0.0))).spacing(2));
-    }
-    if app.customised() {
-        list = list.push(
-            button(text("Use the standard steps").size(12))
-                .padding([6, 10])
-                .style(|_, status| outline(INK, status))
-                .on_press(Message::StepsResetPressed),
-        );
-    }
+    .spacing(8);
 
-    let mut body = column![].spacing(12);
-    if let Some(step) = app.step() {
-        body = body.push(step_form(step));
-    }
+    let mut body = column![].spacing(14);
     if let Some(viewed) = viewed {
         let source = match viewed.source {
-            FragmentSource::Builtin => "Built in. Save a change and it applies to this repository only.",
-            FragmentSource::User => "Yours, from ~/.config/ralph/fragments. Saving here applies to this repository only.",
-            FragmentSource::Repo => "Changed for this repository (.ralph/fragments). Commit the file to share it.",
+            FragmentSource::Builtin => "Ralph's own wording. Saving a change keeps it in this repository only.",
+            FragmentSource::User => "Your wording, from ~/.config/ralph/fragments. Saving here keeps the change in this repository only.",
+            FragmentSource::Repo => "Changed for this repository, in .ralph/fragments. Commit the file to share it with your team.",
         };
-        let title = if app.step().is_some() {
-            "Instructions".to_owned()
-        } else {
-            viewed.title.clone()
-        };
-        let size = if app.step().is_some() { 14 } else { 18 };
+        let title = viewed.title.strip_prefix(SHARED).unwrap_or(&viewed.title);
         let editor = text_editor(app.editor())
             .on_action(Message::FragmentEdited)
             .font(Font::MONOSPACE)
             .size(12)
-            .padding(12)
+            .padding(14)
             .height(Fill)
             .style(editing);
-        body = body
-            .push(column![text(title).size(size), text(source).size(12).color(FAINT)].spacing(4))
-            .push(editor);
-    } else if app.step().is_some() {
+        body = body.push(titled(title, source)).push(editor);
+    } else {
         body = body.push(space::vertical());
     }
-    if app.step().is_none() && viewed.is_none() {
-        let intro = column![
-            text("What every change goes through").size(18),
-            text("Each step is an agent with written instructions, or a check Ralph runs itself. Pick one to rename it, change what it is told or how it behaves; add, remove and reorder them to fit how your team works. Words in {{ braces }} are filled in by Ralph for each change.")
-                .size(13)
-                .color(MUTED)
-                .align_x(Center),
-        ]
-        .spacing(8)
-        .align_x(Center)
-        .max_width(480);
-        body = body.push(container(intro).center(Fill));
-    }
-    let mut save = button(text("Save").size(14))
-        .padding([9, 18])
-        .style(|_, status| solid(ACCENT, status));
-    if app.edited() || app.steps_changed() {
-        save = save.on_press(Message::FragmentSavePressed);
-    }
+    let save = button(text("Save").size(14))
+        .padding([10, 20])
+        .style(|_, status| solid(ACCENT, status))
+        .on_press_maybe(app.edited().then_some(Message::FragmentSavePressed));
+    let status = app.error().map(|error| (error, BAD)).or(app.notice().map(|notice| (notice, GOOD)));
     let mut actions = row![].spacing(8).align_y(Center);
-    let unsaved = app.steps_changed().then_some(("Not saved yet.", WARN));
-    let status = app
-        .error()
-        .map(|error| (error, BAD))
-        .or(app.notice().map(|notice| (notice, GOOD)))
-        .or(unsaved);
     actions = match status {
         Some((message, color)) => actions.push(text(message.to_owned()).size(12).color(color).width(Fill)),
         None => actions.push(space::horizontal()),
     };
     if app.can_reset() {
         actions = actions.push(
-            button(text("Use the built-in instructions").size(14))
-                .padding([9, 14])
+            button(text("Restore Ralph's wording").size(14))
+                .padding([10, 16])
                 .style(|_, status| outline(INK, status))
                 .on_press(Message::FragmentResetPressed),
         );
     }
     body = body.push(actions.push(save));
-    let steps = row![scroll(list).width(STEPS_WIDTH).height(Fill), card(body).height(Fill)].spacing(16);
-    column![settings_head(app), steps].spacing(12).into()
-}
-
-fn step_form(step: &RawPhase) -> Element<'_, Message> {
-    let (kind, about) = kind_look(&step.kind);
-    let act = |label: &'static str, color: Color, message: Message| {
-        button(text(label).size(12))
-            .padding([6, 10])
-            .style(move |_, status| outline(color, status))
-            .on_press(message)
-    };
-    let name = text_input("step-name", &step.name)
-        .on_input(Message::StepRenamed)
-        .padding(8)
-        .size(15)
-        .width(240)
-        .style(field);
-    let top = row![
-        name,
-        pill(kind, ACCENT),
-        space::horizontal(),
-        act("Move up", INK, Message::StepMoved(true)),
-        act("Move down", INK, Message::StepMoved(false)),
-        act("Remove", BAD, Message::StepRemoved),
+    let editor = row![scroll(list).width(LIST_WIDTH).height(Fill), card(body).padding(20).height(Fill)].spacing(16);
+    column![
+        page_head(
+            "Instructions",
+            "What Ralph tells its agents at each step. Edit the wording to fit how your team works; words in {{ braces }} are filled in for each change."
+        ),
+        editor
     ]
-    .spacing(8)
-    .align_y(Center);
-    let option = |label: &'static str, on: bool, toggled: fn(bool) -> Message| {
-        checkbox(on).label(label).size(16).text_size(13).style(tick).on_toggle(toggled)
-    };
-    let labelled =
-        |label: &'static str, input: Element<'static, Message>| row![text(label).size(13).color(MUTED), input].spacing(8).align_y(Center);
-    let mut options = row![].spacing(20).align_y(Center);
-    let kind = step.kind.as_str();
-    let approves = matches!(kind, "prototype" | "plan" | "slices" | "verify" | "publish") || (kind == "agent" && step.produces.is_some());
-    if approves {
-        options = options.push(option(
-            "Wait for my approval",
-            step.approve.unwrap_or(false),
-            Message::StepApproveToggled,
-        ));
-    }
-    if matches!(kind, "gate" | "review") || (kind == "agent" && step.produces.is_none()) {
-        options = options.push(option(
-            "Repeat for each slice",
-            step.per_slice == Some(true),
-            Message::StepPerSliceToggled,
-        ));
-    }
-    if kind == "gate" {
-        let commands = step.commands.clone().unwrap_or_default().join(", ");
-        let input = text_input("format, lint, test", &commands)
-            .on_input(Message::StepCommandsChanged)
-            .padding(7)
-            .width(200)
-            .style(field);
-        options = options.push(labelled("Runs", input.into()));
-    }
-    let tries = match kind {
-        "review" => Some(("Rounds", step.rounds)),
-        "gate" | "verify" if step.fix.is_some() => Some(("Tries", step.attempts)),
-        _ => None,
-    };
-    if let Some((label, tries)) = tries {
-        let shown = tries.map(|tries| tries.to_string()).unwrap_or_default();
-        let input = text_input("3", &shown)
-            .on_input(Message::StepTriesChanged)
-            .padding(7)
-            .width(48)
-            .style(field);
-        options = options.push(labelled(label, input.into()));
-    }
-    column![top, text(about).size(13).color(MUTED), options].spacing(10).into()
+    .spacing(18)
+    .into()
 }
 
 fn age(at_ms: u64) -> String {
@@ -1101,10 +1070,10 @@ fn status_look(status: &str) -> (&'static str, Color) {
         "running" => ("Running", ACCENT),
         "waiting" => ("Needs you", WARN),
         "cancelling" => ("Stopping", WARN),
-        "completed" => ("Completed", GOOD),
+        "completed" => ("Done", GOOD),
         "failed" => ("Failed", BAD),
         "cancelled" => ("Stopped", MUTED),
-        _ => ("Pending", MUTED),
+        _ => ("Starting", MUTED),
     }
 }
 
@@ -1118,7 +1087,7 @@ fn clipped(text: &str, limit: usize) -> String {
 }
 
 fn heading<'a>(title: &'a str) -> Element<'a, Message> {
-    text(title.to_uppercase()).size(10).color(FAINT).into()
+    text(title).size(12).color(FAINT).into()
 }
 
 fn link<'a>(label: impl text::IntoFragment<'a>, target: &str) -> Element<'a, Message> {
@@ -1174,7 +1143,7 @@ fn pill<'a>(label: &'a str, color: Color) -> Container<'a, Message> {
 }
 
 fn card<'a>(content: impl Into<Element<'a, Message>>) -> Container<'a, Message> {
-    container(content).padding(16).width(Fill).style(|_| raised(LINE))
+    container(content).padding(18).width(Fill).style(|_| raised(LINE))
 }
 
 fn raised(edge: Color) -> container::Style {
@@ -1183,7 +1152,12 @@ fn raised(edge: Color) -> container::Style {
         border: Border {
             color: edge,
             width: 1.0,
-            radius: 12.0.into(),
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: Color { a: 0.35, ..BLACK },
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
         },
         ..container::Style::default()
     }

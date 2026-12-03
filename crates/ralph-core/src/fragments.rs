@@ -141,7 +141,7 @@ const TITLES: [(&str, &str); 21] = [
     ("proposal", "Mocking the proposal"),
     ("plan", "Planning the code"),
     ("plan-review", "Reviewing the plan"),
-    ("slices", "Planning slices"),
+    ("slices", "Splitting the plan into pull requests"),
     ("write-tests", "Writing tests"),
     ("tests-must-fail", "Repairing tests that pass too early"),
     ("implement", "Implementing"),

@@ -33,7 +33,7 @@ fn a_slice_reads_the_same_wherever_it_is_shown() {
 
     let section = present::slices(&[state]);
 
-    assert_eq!(section.title, "Slices");
+    assert_eq!(section.title, "Build");
     assert_eq!(section.rows[0].tone, Some(Tone::Busy));
     assert_eq!(
         section.text(),
