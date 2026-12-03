@@ -70,7 +70,7 @@ fn a_go_repo_and_a_ruby_repo_are_detected() {
 }
 
 #[test]
-fn a_repo_that_tests_with_vitest_gets_a_runner_that_also_finds_related_tests() {
+fn a_repo_that_tests_with_vitest_gets_a_runner_that_uses_its_package_manager() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
@@ -83,10 +83,6 @@ fn a_repo_that_tests_with_vitest_gets_a_runner_that_also_finds_related_tests() {
 
     let runner = &profile.tests[0];
     assert_eq!((runner.name.as_str(), runner.run.as_str()), ("vitest", "yarn vitest run {files}"));
-    assert_eq!(
-        runner.related.as_ref().unwrap().run,
-        "yarn vitest related --run --passWithNoTests {files}"
-    );
 }
 
 #[test]

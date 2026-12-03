@@ -47,7 +47,6 @@ lint = "bin/lint --quiet"
 name = "rspec"
 files = ["spec/**/*_spec.rb"]              # which files are its tests
 run = "bundle exec rspec {files}"          # runs the test files Ralph puts in place of {files}
-pairs = [{ source = "app/{path}.rb", test = "spec/{path}_spec.rb" }]
 ```
 
 Every command runs with `sh -c` in the worktree. `up`, `ready`, `seed` and `down` see `RALPH_PORT`, a free port chosen by Ralph, and `RALPH_URL`. Use `$RALPH_PORT` instead of a fixed port wherever the application lets you. For a tool with no server, write only `up = "true"`.
@@ -58,7 +57,7 @@ A worktree is used for more than starting the application: agents run the tests 
 
 Ralph runs the `format` and `lint` commands listed above after every step of a change, and they must pass, so each has to finish in a few minutes on this machine. Try them in the prepared worktree. Leave out of `[commands]` the ones that work, and write a replacement for one that cannot work as it is. Commands see `RALPH_BASE`, the commit the change started from.
 
-Tests are different. Ralph never runs the whole suite; that is left to CI. After each step it runs the test files the change wrote and the ones for the code it touched, and it picks them itself. All it needs from this repository is how to run test files it names, once for each test runner:
+Tests are different. Ralph never runs the whole suite; that is left to CI. After each step it runs the test files the change wrote, and the existing tests an agent finds that exercise the code it touched, at every level the repository tests at. Which tests those are is worked out for each change. All it needs from this repository is how to run test files it names, once for each test runner:
 {% if profile.tests is defined and profile.tests %}
 {% for runner in profile.tests %}
 - {{ runner.name }}: `{{ runner.run }}`, for files matching {{ runner.files|join(", ") }}
@@ -71,12 +70,9 @@ Ralph detected none here.
 {% endif %}
 Write a `[[tests]]` entry for a runner that is missing, or to replace a detected one of the same name that is wrong here: it needs a wrapper, an environment variable or a generated file first, say, or the tests live somewhere else. When you write any, write every runner the repository uses, because yours replace the detected ones.
 
-- `files`: globs, from the top of the repository, for the files that hold this runner's tests.
-- `run`: the command. Put `{files}` where the test files go; it must work for one file and for many. For a runner that tests a folder or a package at a time instead, put `{dirs}` there, as in `go test {dirs}`; Ralph fills it with the folder of each file a change touched, written like `./cart`.
-- `sources`: optional, with `{dirs}` only. Globs for the files that are not tests but whose folder should be tested when they change.
+- `files`: globs, from the top of the repository, for the files that hold this runner's tests, at every level: unit, integration and end-to-end, if one command runs them all.
+- `run`: the command. Put `{files}` where the test files go; it must work for one file and for many. For a runner that tests a folder or a package at a time instead, put `{dirs}` there, as in `go test {dirs}`; Ralph fills it with the folder of each test file, written like `./cart`.
 - `near`: optional, with `{dirs}` only. A file name such as `Cargo.toml`; Ralph then gives the nearest folder above each file that holds it, instead of the file's own folder.
-- `pairs`: optional. Ralph already finds the test named after a source file wherever it is kept (`cart_spec.rb`, `test_cart.py`, `cart.test.ts` or `CartTest.java` for `cart`), so write pairs only where the names do not match, with `{path}` for the part the two share, as in `{ source = "app/{path}.rb", test = "checks/{path}_checks.rb" }`.
-- `related`: optional, for a runner that can find the tests for source files itself, as in `related = { sources = ["src/**/*.ts"], run = "npx vitest related --run --passWithNoTests {files}" }`. It must pass when it finds none.
 
 Any stack works: all Ralph needs is a command that runs the tests in the files or folders it names. If the repository has tests and none of this fits how they are run, 
 Ralph tries each runner on one existing test file in the fresh worktree and sends it back if that fails. Only if this repository's tests cannot be run a file or a folder at a time, write a `test` command under `[commands]` instead; Ralph then runs that and picks nothing itself.

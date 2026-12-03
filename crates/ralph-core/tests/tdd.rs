@@ -132,7 +132,7 @@ fn a_check_that_keeps_failing_fails_the_run_after_the_allowed_attempts() {
     assert_eq!(recoveries(&events), 3);
 }
 
-const RUNNER: &str = "[[tests]]\nname = \"shell\"\nfiles = [\"tests/*.sh\"]\nrun = \"test -f done.txt && ls {files}\"\n\n[[tests.pairs]]\nsource = \"src/{path}.txt\"\ntest = \"tests/{path}.sh\"\n";
+const RUNNER: &str = "[[tests]]\nname = \"shell\"\nfiles = [\"tests/*.sh\"]\nrun = \"test -f done.txt && ls {files}\"\n";
 
 fn test_file(repo: &Path, name: &str, text: &str) {
     fs::create_dir_all(repo.join("tests")).unwrap();
@@ -140,7 +140,7 @@ fn test_file(repo: &Path, name: &str, text: &str) {
 }
 
 #[test]
-fn only_the_tests_a_change_wrote_and_the_ones_for_the_code_it_touched_are_run() {
+fn only_the_tests_a_change_wrote_and_the_ones_an_agent_found_to_exercise_it_are_run() {
     let repo = git_repo();
     configure(repo.path(), RUNNER);
     test_file(repo.path(), "unrelated.sh", "exit 1\n");
@@ -150,7 +150,11 @@ fn only_the_tests_a_change_wrote_and_the_ones_for_the_code_it_touched_are_run() 
     let runner = MockRunner::with_lines(["x"])
         .touching_when(TESTS_PROMPT, "tests/new.sh")
         .touching_when(IMPLEMENT_PROMPT, "done.txt")
-        .writing_file("src/old.txt", "changed\n");
+        .writing_file("src/old.txt", "changed\n")
+        .writing(
+            "test-map",
+            "- `tests/old.sh`: goes through the old path\n- tests/missing.sh: gone\n- src/old.txt: not a test\n",
+        );
 
     let (state, events) = run_to_end(repo.path(), &runner);
 
@@ -160,7 +164,15 @@ fn only_the_tests_a_change_wrote_and_the_ones_for_the_code_it_touched_are_run() 
         &events,
         "testing with shell: 1 test file the change wrote or edited (tests/new.sh)"
     ));
-    assert!(noted(&events, "1 test file for code it touched (tests/old.sh)"));
+    assert!(noted(&events, "1 test file found to exercise the code it touched (tests/old.sh)"));
+    assert!(noted(&events, "- tests/old.sh: goes through the old path"));
+    assert!(noted(&events, "not test files Ralph can run: tests/missing.sh, src/old.txt"));
+    let maps = runner
+        .prompts()
+        .iter()
+        .filter(|prompt| prompt.contains("Find the existing tests"))
+        .count();
+    assert_eq!(maps, 1, "the map is made once and kept while the change touches nothing new");
 }
 
 #[test]
@@ -174,7 +186,7 @@ fn a_change_whose_checks_ran_no_test_says_so() {
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert!(noted(
         &events,
-        "no tests ran: nothing this change touched has a test Ralph could find"
+        "no tests ran: the change wrote none and none was found that exercises it"
     ));
 }
 

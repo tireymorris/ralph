@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::config::{self, RepoConfig};
 use crate::error::{Error, Result};
-use crate::testing::{Related, TestRunner};
+use crate::testing::TestRunner;
 
 const CONVENTION_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 const TEST: &str = "test";
@@ -131,7 +131,7 @@ impl Profile {
         lines.extend(
             self.tests
                 .iter()
-                .map(|runner| format!("Tests with {}: {} (only the ones a change touches)", runner.name, runner.run)),
+                .map(|runner| format!("Tests with {}: {} (only the ones a change needs)", runner.name, runner.run)),
         );
         lines.extend(self.context_files.iter().map(|file| format!("Reads: {file}")));
         lines
@@ -223,10 +223,7 @@ fn runner(name: &str, files: &[&str], run: &str) -> TestRunner {
         name: name.to_owned(),
         files: files.iter().map(|glob| (*glob).to_owned()).collect(),
         run: run.to_owned(),
-        sources: Vec::new(),
         near: None,
-        pairs: Vec::new(),
-        related: None,
     }
 }
 
@@ -264,10 +261,9 @@ fn detect_cargo_tests(repo: &Path) -> Option<TestRunner> {
 }
 
 fn detect_go_tests(repo: &Path) -> Option<TestRunner> {
-    repo.join("go.mod").is_file().then(|| TestRunner {
-        sources: vec!["**/*.go".to_owned()],
-        ..runner("go", &["**/*_test.go"], "go test {dirs}")
-    })
+    repo.join("go.mod")
+        .is_file()
+        .then(|| runner("go", &["**/*_test.go"], "go test {dirs}"))
 }
 
 fn detect_node_tests(repo: &Path) -> Option<TestRunner> {
@@ -277,10 +273,10 @@ fn detect_node_tests(repo: &Path) -> Option<TestRunner> {
         .into_iter()
         .find_map(|(lockfile, exec)| repo.join(lockfile).is_file().then_some(exec))
         .unwrap_or("npx");
-    let (name, run, related) = if depends("vitest") {
-        ("vitest", "vitest run {files}", "vitest related --run --passWithNoTests {files}")
+    let (name, run) = if depends("vitest") {
+        ("vitest", "vitest run {files}")
     } else if depends("jest") {
-        ("jest", "jest {files}", "jest --passWithNoTests --findRelatedTests {files}")
+        ("jest", "jest {files}")
     } else {
         return None;
     };
@@ -290,10 +286,6 @@ fn detect_node_tests(repo: &Path) -> Option<TestRunner> {
     ];
     Some(TestRunner {
         files: files.to_vec(),
-        related: Some(Related {
-            sources: vec![format!("**/*.{{{SCRIPTS},vue,svelte}}")],
-            run: format!("{exec} {related}"),
-        }),
         ..runner(name, &[], &format!("{exec} {run}"))
     })
 }

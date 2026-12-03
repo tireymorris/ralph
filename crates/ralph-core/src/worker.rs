@@ -25,7 +25,7 @@ use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
 use crate::state::{Demo, SliceStatus};
 use crate::store::{self, RunStore};
-use crate::testing::{self, TestRunner, Tree};
+use crate::testing::{self, TestRunner};
 use crate::tour;
 use crate::video;
 use crate::workspace::{Setup, Workspace};
@@ -48,6 +48,10 @@ const FIX_FLOW: &str = "fix-flow";
 const BASE_VAR: &str = "RALPH_BASE";
 const TEST: &str = "test";
 const TESTS: &str = "tests";
+const MAP_TESTS: &str = "map-tests";
+const TEST_MAP: &str = "test-map";
+const TEST_MAP_FILE: &str = "test-map.json";
+const MAPPED_TESTS: usize = 30;
 const CI: &str = "ci";
 const FIX_CI: &str = "fix-ci";
 const CI_FIX_COMMIT: &str = "fix what ci found";
@@ -70,7 +74,7 @@ const ENVIRONMENT: &str = "environment";
 const ENVIRONMENT_FILE: &str = "environment.toml";
 const SETUP_ATTEMPTS: u32 = 3;
 const SLICE_NAME_CHARS: usize = 60;
-const KEPT_OUT: [&str; 2] = ["-body", "-questions"];
+const KEPT_OUT: [&str; 3] = ["-body", "-questions", "-map"];
 
 enum Stop {
     Cancelled,
@@ -211,6 +215,12 @@ struct Checks<'a> {
     environment: Option<&'a EnvConfig>,
     normaliser: &'a Normaliser,
     wait: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TestMap {
+    covered: Vec<String>,
+    tests: Vec<String>,
 }
 
 struct Written {
@@ -826,7 +836,7 @@ impl Worker<'_> {
                 artifacts,
             )?,
             PhaseKind::Gate(gate) if gate.when_changed && !session.changed => self.note("skipped: the phase before changed nothing")?,
-            PhaseKind::Gate(gate) => self.until_passing(&brief, gate.fix, artifacts, || self.run_checks(&brief, gate))?,
+            PhaseKind::Gate(gate) => self.until_passing(&brief, gate.fix, artifacts, || self.run_checks(&brief, gate, artifacts))?,
             PhaseKind::Result => {
                 let checks = Checks {
                     environment: session.environment.as_ref(),
@@ -1315,7 +1325,7 @@ impl Worker<'_> {
                     branch,
                     ..*brief
                 };
-                if let Some(failure) = local.map(|gate| self.run_checks(&fixed, &gate)).transpose()?.flatten() {
+                if let Some(failure) = local.map(|gate| self.run_checks(&fixed, &gate, artifacts)).transpose()?.flatten() {
                     fixing = Some((branch, before));
                     return Ok(Some(failure));
                 }
@@ -1917,10 +1927,10 @@ impl Worker<'_> {
         shell.status().map(drop)
     }
 
-    fn run_checks(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {
+    fn run_checks(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<Option<Failure>, Stop> {
         for name in gate.commands {
             let failure = if *name == TEST && !brief.profile.tests.is_empty() {
-                self.run_tests(brief, gate)?
+                self.run_tests(brief, gate, artifacts)?
             } else if let Some(command) = brief.profile.commands.get(*name) {
                 self.run_check(brief, gate, name, &command.run)?
             } else {
@@ -1933,29 +1943,21 @@ impl Worker<'_> {
         Ok(None)
     }
 
-    fn run_tests(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {
+    fn run_tests(&self, brief: &Brief<'_>, gate: &Gate, artifacts: &Artifacts) -> std::result::Result<Option<Failure>, Stop> {
         let exists = |file: &Path| brief.workdir.join(file).exists();
         let runners = &brief.profile.tests;
-        let since = match gate.expect {
-            Expect::Fail => brief.base,
-            Expect::Pass => brief.run_base,
-        };
-        let changed = git::changed_files(brief.workdir, since, ".")?;
-        let mut tracked = git::tracked_files(brief.workdir)?;
-        tracked.extend(changed.iter().filter(|file| !tracked.contains(file)).cloned().collect::<Vec<_>>());
-        let tree = Tree {
-            root: brief.workdir,
-            tracked: &tracked,
-            exists: &exists,
-        };
         let selected = match gate.expect {
-            Expect::Fail => testing::written(runners, &changed, &tree),
-            Expect::Pass => testing::affected(runners, &changed, &tree),
+            Expect::Fail => testing::select(runners, &git::changed_files(brief.workdir, brief.base, ".")?, &[], &exists),
+            Expect::Pass => {
+                let changed = git::changed_files(brief.workdir, brief.run_base, ".")?;
+                let mapped = self.map_tests(brief, &changed, artifacts)?;
+                testing::select(runners, &changed, &mapped, &exists)
+            }
         };
         if selected.is_empty() {
             return match gate.expect {
                 Expect::Pass => {
-                    self.note("no tests ran: nothing this change touched has a test Ralph could find")?;
+                    self.note("no tests ran: the change wrote none and none was found that exercises it")?;
                     Ok(None)
                 }
                 Expect::Fail => {
@@ -1977,6 +1979,65 @@ impl Worker<'_> {
             }
         }
         Ok(None)
+    }
+
+    fn map_tests(&self, brief: &Brief<'_>, changed: &[PathBuf], artifacts: &Artifacts) -> std::result::Result<Vec<PathBuf>, Stop> {
+        let runners = &brief.profile.tests;
+        let present = |file: &&PathBuf| brief.workdir.join(file).is_file();
+        let touched: Vec<String> = changed
+            .iter()
+            .filter(present)
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        let code: Vec<&String> = touched.iter().filter(|file| !testing::is_test(runners, Path::new(file))).collect();
+        if code.is_empty() {
+            return Ok(Vec::new());
+        }
+        let kept = self.store.artifact_path(self.id, TEST_MAP_FILE);
+        let saved: Option<TestMap> = std::fs::read_to_string(&kept)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        if let Some(saved) = saved.filter(|saved| code.iter().all(|file| saved.covered.contains(file))) {
+            return Ok(saved.tests.into_iter().map(PathBuf::from).collect());
+        }
+        let path = self.artifact_file(TEST_MAP);
+        let _ = std::fs::remove_file(&path);
+        let mut context = brief.context(artifacts, Some(&path), None, None);
+        context["changed"] = json!(touched);
+        context["limit"] = json!(MAPPED_TESTS);
+        self.note("finding the tests that exercise this change")?;
+        self.run_agent(&brief.fragments.render(MAP_TESTS, &context)?, brief.workdir, Some(&path))?;
+        let written = std::fs::read_to_string(&path).unwrap_or_default();
+        let (mut tests, mut reasons, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+        for item in list_items(&written) {
+            let item = item.replace('`', "");
+            let (file, why) = item.split_once(": ").unwrap_or((&item, ""));
+            let file = file.trim().to_owned();
+            let runnable = brief.workdir.join(&file).is_file() && testing::is_test(runners, Path::new(&file));
+            if !runnable {
+                refused.push(file);
+            } else if !tests.contains(&file) && tests.len() < MAPPED_TESTS {
+                reasons.push(format!("- {file}: {}", why.trim()));
+                tests.push(file);
+            }
+        }
+        if tests.is_empty() {
+            self.note("no other test was found that exercises this change")?;
+        } else {
+            self.note(&format!("tests that exercise this change, and why:\n{}", reasons.join("\n")))?;
+        }
+        if !refused.is_empty() {
+            self.note(&format!(
+                "left out, because they are not test files Ralph can run: {}",
+                refused.join(", ")
+            ))?;
+        }
+        let map = TestMap {
+            covered: code.into_iter().cloned().collect(),
+            tests: tests.clone(),
+        };
+        std::fs::write(&kept, serde_json::to_string(&map).map_err(|error| Stop::Failed(error.to_string()))?)?;
+        Ok(tests.into_iter().map(PathBuf::from).collect())
     }
 
     fn run_check(&self, brief: &Brief<'_>, gate: &Gate, name: &str, run: &str) -> std::result::Result<Option<Failure>, Stop> {
