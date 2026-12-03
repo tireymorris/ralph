@@ -7,7 +7,13 @@ pub const FRAMES_PER_SECOND: u32 = 10;
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(100);
 pub const CLOSING_FRAMES: usize = 15;
 pub const HELD_FRAMES: usize = 10;
+pub const HELD_STRIDE: usize = 8;
+const STILL_PER_MILLE: usize = 3;
 pub const ENCODER: &str = "ffmpeg";
+
+pub fn barely_differs(before: usize, after: usize) -> bool {
+    before.abs_diff(after) * 1000 <= before.max(after) * STILL_PER_MILLE
+}
 
 pub fn assemble(frames: &Path, output: &Path, encoder: &str) -> Result<Option<PathBuf>, String> {
     let encoded = Command::new(encoder)

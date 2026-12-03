@@ -25,6 +25,11 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 const WINDOW: (u32, u32) = (1280, 900);
 const FRAME_QUALITY: u32 = 80;
 const FIRST_FRAME_WAITS: u32 = 30;
+const SCROLLING: Duration = Duration::from_millis(600);
+const POINTING: Duration = Duration::from_millis(450);
+const BEAT: Duration = Duration::from_millis(700);
+const CLICKABLE: &str = "clickable";
+const FIELD: &str = "field";
 const FINDERS: &str = include_str!("chrome.js");
 
 pub struct Chrome {
@@ -101,6 +106,25 @@ impl ChromePage {
 }
 
 impl ChromePage {
+    fn show(&self, target: &str, kind: &str) -> Result<(), String> {
+        if self.filming.is_none() {
+            return Ok(());
+        }
+        let moved = self.call("reveal", &[target, kind])?;
+        if moved.get("moved").and_then(serde_json::Value::as_bool) == Some(true) {
+            std::thread::sleep(SCROLLING);
+        }
+        self.call("point", &[target, kind])?;
+        std::thread::sleep(POINTING);
+        Ok(())
+    }
+
+    fn beat(&self) {
+        if self.filming.is_some() {
+            std::thread::sleep(BEAT);
+        }
+    }
+
     fn settle(&self) {
         std::thread::sleep(SETTLE);
         let deadline = Instant::now() + LOADING;
@@ -137,11 +161,17 @@ impl Page for ChromePage {
     }
 
     fn click(&mut self, target: &str) -> Result<(), String> {
-        self.call("click", &[target]).map(|_| ())
+        self.show(target, CLICKABLE)?;
+        self.call("click", &[target])?;
+        self.beat();
+        Ok(())
     }
 
     fn fill(&mut self, target: &str, value: &str) -> Result<(), String> {
-        self.call("fill", &[target, value]).map(|_| ())
+        self.show(target, FIELD)?;
+        self.call("fill", &[target, value])?;
+        self.beat();
+        Ok(())
     }
 
     fn wait_for(&mut self, target: &str, timeout: Duration) -> Result<(), String> {
@@ -202,8 +232,11 @@ impl Page for ChromePage {
                     let _ = tab.ack_screencast(session);
                 }
                 if let Some(picture) = latest.lock().ok().and_then(|latest| latest.clone()) {
-                    held = if last.as_ref() == Some(&picture) { held + 1 } else { 0 };
-                    if held < video::HELD_FRAMES || stopped.load(Ordering::Relaxed) {
+                    let same = last.as_ref() == Some(&picture);
+                    let still = last.as_ref().is_some_and(|last| video::barely_differs(last.len(), picture.len()));
+                    held = if still { held + 1 } else { 0 };
+                    let glimpse = !same && held % video::HELD_STRIDE == 0;
+                    if held < video::HELD_FRAMES || glimpse || stopped.load(Ordering::Relaxed) {
                         count += 1;
                         let _ = std::fs::write(frames.join(format!("{count:05}.jpg")), &picture);
                     }

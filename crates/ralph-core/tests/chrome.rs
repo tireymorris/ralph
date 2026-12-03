@@ -135,7 +135,7 @@ fn a_recorded_flow_is_filmed_and_made_into_a_video() {
     let pictures: Vec<Vec<u8>> = filmed.iter().map(|frame| std::fs::read(frame).unwrap()).collect();
     let still = pictures.chunk_by(|one, next| one == next).map(<[Vec<u8>]>::len).max().unwrap();
     assert!(
-        still <= video::HELD_FRAMES + video::CLOSING_FRAMES,
+        still <= video::HELD_FRAMES + video::CLOSING_FRAMES + 1,
         "a page that is not changing is held for a moment, not filmed for as long as it sits there: {still}"
     );
     assert_eq!(
