@@ -16,8 +16,19 @@ use crate::timing::Usage;
 pub const MOCK_PLAN: &str = "## Approach\nmock approach\n\n## Risks\nnone\n\n## Tests\nmock tests\n";
 pub const MOCK_SLICES: &str = "[[slice]]\nname = \"Mock slice\"\noutcome = \"The mock outcome.\"\ntests = [\"a mock behaviour\"]\n";
 pub const RUNNER_ENV: &str = "RALPH_RUNNER";
-const DEFAULT_RUNNER: &str = "claude";
-const BUILT_IN: [&str; 2] = ["claude", "mock"];
+pub const DEFAULT_RUNNER: &str = "pi";
+
+#[cfg(test)]
+mod tests {
+    use super::DEFAULT_RUNNER;
+
+    #[test]
+    fn pi_is_the_default_runner() {
+        assert_eq!(DEFAULT_RUNNER, "pi");
+    }
+}
+const BUILT_IN: [&str; 3] = ["claude", "pi", "mock"];
+const PI_COMMAND: [&str; 3] = ["pi", "--print", "--no-session"];
 const CLAUDE_COMMAND: [&str; 6] = [
     "claude",
     "--print",
@@ -246,6 +257,10 @@ impl ProcessRunner {
     pub fn claude() -> Self {
         Self::new(CLAUDE_COMMAND.map(String::from).to_vec(), OutputFormat::ClaudeStreamJson)
     }
+
+    pub fn pi() -> Self {
+        Self::new(PI_COMMAND.map(String::from).to_vec(), OutputFormat::Text)
+    }
 }
 
 impl Runner for ProcessRunner {
@@ -382,6 +397,7 @@ pub fn resolve(name: Option<&str>, config: &RepoConfig) -> Result<Box<dyn Runner
     }
     match name {
         "claude" => Ok(Box::new(ProcessRunner::claude())),
+        "pi" => Ok(Box::new(ProcessRunner::pi())),
         "mock" => Ok(Box::new(mock_from_env())),
         _ => {
             let known: Vec<&str> = config.runners.keys().map(String::as_str).chain(BUILT_IN).collect();

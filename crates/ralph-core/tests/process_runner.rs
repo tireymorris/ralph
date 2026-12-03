@@ -144,10 +144,11 @@ fn runners_are_chosen_by_name_from_built_ins_and_repo_config() {
 
     assert!(runner::resolve(None, &config).is_ok());
     assert!(runner::resolve(Some("claude"), &config).is_ok());
+    assert!(runner::resolve(Some("pi"), &config).is_ok());
     assert!(runner::resolve(Some("mock"), &config).is_ok());
     let message = runner::resolve(Some("nope"), &config).err().unwrap();
     assert!(
-        message.contains("nope") && message.contains("mine") && message.contains("claude"),
+        message.contains("nope") && message.contains("mine") && message.contains("claude") && message.contains("pi"),
         "{message}"
     );
     assert!(runner::resolve(None, &RepoConfig::default()).is_ok());

@@ -190,6 +190,40 @@ fn existing_runs_are_listed_when_the_app_opens() {
 }
 
 #[test]
+fn switching_repositories_loads_the_new_repo_runner() {
+    let first = ralph_core::testkit::git_repo();
+    let second = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(first.path().join(".ralph")).unwrap();
+    std::fs::write(first.path().join(".ralph/config.toml"), "runner = \"claude\"\n").unwrap();
+    std::fs::create_dir_all(second.path().join(".ralph")).unwrap();
+    std::fs::write(second.path().join(".ralph/config.toml"), "runner = \"mock\"\n").unwrap();
+    let mut app = interactive_app(&first, MockRunner::with_lines(["x"]));
+    assert_eq!(app.runner_label(), "Claude Code");
+
+    app.update(Message::RepositoryPicked(Some(second.path().to_owned())));
+
+    assert_eq!(app.runner_label(), "Mock");
+}
+
+#[test]
+fn the_runner_can_be_changed_from_settings_and_is_saved_to_repo_config() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph")).unwrap();
+    std::fs::write(dir.path().join(".ralph/config.toml"), "[env]\nup = \"bin/dev\"\n").unwrap();
+    let mut app = interactive_app(&dir, MockRunner::with_lines(["x"]));
+    app.update(Message::TabSelected(Tab::Repository));
+
+    assert!(shows(&app, "Agent runner"), "{:?}", shown(&app));
+    assert_eq!(app.runner_label(), "Pi");
+    app.update(Message::RunnerSelected("Pi".into()));
+
+    let config = std::fs::read_to_string(dir.path().join(".ralph/config.toml")).unwrap();
+    assert!(config.contains(r#"runner = "pi""#), "{config}");
+    assert!(config.contains("bin/dev"), "existing settings are preserved: {config}");
+    assert_eq!(app.runner_label(), "Pi");
+}
+
+#[test]
 fn the_repo_profile_is_shown_and_config_mistakes_are_reported() {
     let dir = ralph_core::testkit::git_repo();
     std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();

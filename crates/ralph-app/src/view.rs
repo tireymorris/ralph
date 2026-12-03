@@ -3,8 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::keyboard::{Key, key};
 use iced::widget::{
-    Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_editor,
-    text_input,
+    Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, pick_list, row, scrollable, space, text,
+    text_editor, text_input,
 };
 use iced::{
     Background, Border, Center, Color, ContentFit, Element, Fill, FillPortion, Font, Length, Padding, Shadow, Theme, Vector, theme,
@@ -995,8 +995,36 @@ fn settings_page<'a>(app: &'a App) -> Element<'a, Message> {
     };
     let section =
         |title: &'static str, about: &'static str, body: Element<'a, Message>| card(column![titled(title, about), body].spacing(12));
+    let runner_status = app
+        .error()
+        .map(|message| (message, BAD))
+        .or(app.notice().map(|message| (message, GOOD)));
+    let mut runner_settings = column![
+        row![
+            text("Runner").width(Fill),
+            pick_list(
+                ["Claude Code", "Pi", "Mock"].map(str::to_owned),
+                Some(app.runner_label().to_owned()),
+                Message::RunnerSelected
+            )
+            .width(220)
+        ]
+        .align_y(Center),
+        text("RALPH_RUNNER in the environment takes precedence over this setting.")
+            .size(12)
+            .color(FAINT)
+    ]
+    .spacing(8);
+    if let Some((message, color)) = runner_status {
+        runner_settings = runner_settings.push(text(message.to_owned()).size(12).color(color));
+    }
     let page = column![
         page_head("Settings", "What Ralph knows about this repository."),
+        section(
+            "Agent runner",
+            "The coding agent Ralph uses for new changes in this repository.",
+            runner_settings.into()
+        ),
         setup_card(app, !app.environment_lines().is_empty()),
         section(
             "Flows",

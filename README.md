@@ -18,7 +18,7 @@ Ralph drives other tools as it works. Install the ones for the parts you want:
 
 | Tool | Needed for |
 |------|------------|
-| [Claude Code](https://claude.com/claude-code) (`claude`), signed in | The agents. Or point `runner` at another agent, see Customizing. |
+| [Claude Code](https://claude.com/claude-code) (`claude`), signed in, or [Pi](https://github.com/badlogic/pi-mono) (`pi`) | The agents. Or point `runner` at another agent, see Customizing. |
 | [GitHub CLI](https://cli.github.com) (`gh`), signed in | Opening the draft pull requests. |
 | Chrome or Chromium | Flows that use a browser. |
 | `ffmpeg` | The demo video. Without it you still get screenshots and a transcript. |
@@ -68,14 +68,14 @@ Every slice is its own branch stacked on the one before. With **Run without stop
 
 ## Customizing
 
-Agents run through Claude Code by default. `RALPH_RUNNER` or `runner` in the config picks another: one you define under `[runners]`, or `mock`.
+Agents run through Pi by default. `RALPH_RUNNER` or `runner` in the config picks another built-in (`claude` or `mock`), or one you define under `[runners]`. The Pi runner invokes `pi --print --no-session` and sends each prompt on stdin.
 
 Everything here is optional, and Set up writes the common parts for you. Without config Ralph detects commands for Rust, Go, Ruby, Node and Python and reads `CLAUDE.md` and `AGENTS.md`. Settings shows what a repository will get. The steps themselves are fixed; what you change is the wording each agent gets, on the Instructions screen.
 
 `.ralph/config.toml`:
 
 ```toml
-runner = "mine"                       # default: claude
+runner = "mine"                       # default: pi
 
 [runners.mine]                        # any program that reads the prompt on stdin
 command = ["my-agent", "--yes"]

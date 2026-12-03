@@ -2,12 +2,14 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::{markdown, text_editor};
 use ralph_core::command::{Command, Outcome};
+use ralph_core::config::{RepoConfig, config_path};
 use ralph_core::engine::Engine;
 use ralph_core::fragments::{FragmentDetail, FragmentInfo, FragmentSource};
 use ralph_core::id::RunId;
 use ralph_core::pipeline::{self, PHASES, Stage};
 use ralph_core::present;
 pub use ralph_core::present::{Entry, Section, Step, Tone};
+use ralph_core::runner::DEFAULT_RUNNER;
 use ralph_core::state::{Demo, Kind, RunState, RunSummary, Waiting};
 
 const RECENTS: usize = 8;
@@ -43,6 +45,7 @@ pub enum Message {
     NewPressed,
     SetupHintChanged(String),
     SetupPressed,
+    RunnerSelected(String),
     FragmentEdited(text_editor::Action),
     FragmentSavePressed,
     FragmentResetPressed,
@@ -119,6 +122,7 @@ pub struct App {
     composer: text_editor::Content,
     critique: text_editor::Content,
     setup_hint: String,
+    runner: String,
     notice: Option<String>,
     recents: Vec<PathBuf>,
     recents_file: Option<PathBuf>,
@@ -136,6 +140,7 @@ impl App {
     fn start(engine: Engine, recents_file: Option<PathBuf>) -> Self {
         let listed = recents_file.as_ref().and_then(|file| std::fs::read_to_string(file).ok());
         let recents = listed.unwrap_or_default().lines().map(PathBuf::from).collect();
+        let runner = configured_runner(engine.repo());
         let mut app = Self {
             shot: 0,
             playing: false,
@@ -170,6 +175,7 @@ impl App {
             composer: text_editor::Content::new(),
             critique: text_editor::Content::new(),
             setup_hint: String::new(),
+            runner,
             notice: None,
             recents,
             recents_file,
@@ -395,9 +401,11 @@ impl App {
                     self.select(run);
                 }
             }
+            Message::RunnerSelected(label) => self.save_runner(&label),
             Message::OpenPressed | Message::RepositoryPicked(None) => {}
             Message::RepositoryPicked(Some(repo)) => {
                 self.engine = Engine::open(repo);
+                self.runner = configured_runner(self.engine.repo());
                 self.arrive();
             }
             Message::TabSelected(tab) => {
@@ -576,6 +584,15 @@ impl App {
         &self.profile_lines
     }
 
+    pub fn runner_label(&self) -> &str {
+        match self.runner.as_str() {
+            "pi" => "Pi",
+            "mock" => "Mock",
+            "claude" => "Claude Code",
+            custom => custom,
+        }
+    }
+
     pub fn environment_lines(&self) -> &[String] {
         &self.environment_lines
     }
@@ -726,6 +743,55 @@ impl App {
         self.refresh();
     }
 
+    fn save_runner(&mut self, label: &str) {
+        let runner = match label {
+            "Claude Code" => "claude",
+            "Pi" => "pi",
+            "Mock" => "mock",
+            custom => custom,
+        };
+        let path = config_path(self.engine.repo());
+        let current = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                self.error = Some(format!("{}: {error}", path.display()));
+                return;
+            }
+        };
+        let mut config = if current.trim().is_empty() {
+            toml::Value::Table(toml::map::Map::new())
+        } else {
+            match toml::from_str::<toml::Value>(&current) {
+                Ok(config) => config,
+                Err(error) => {
+                    self.error = Some(format!("{}: {error}", path.display()));
+                    return;
+                }
+            }
+        };
+        let Some(table) = config.as_table_mut() else {
+            self.error = Some(format!("{}: expected a TOML table", path.display()));
+            return;
+        };
+        table.insert("runner".into(), toml::Value::String(runner.into()));
+        let serialized = match toml::to_string_pretty(&config) {
+            Ok(text) => text,
+            Err(error) => {
+                self.error = Some(format!("{}: {error}", path.display()));
+                return;
+            }
+        };
+        let Some(parent) = path.parent() else { return };
+        if let Err(error) = std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&path, serialized)) {
+            self.error = Some(format!("{}: {error}", path.display()));
+            return;
+        }
+        self.runner = runner.into();
+        self.error = None;
+        self.notice = Some(format!("Saved. New changes will use {}.", self.runner_label()));
+    }
+
     fn refresh(&mut self) {
         self.profile_lines = match self.engine.profile() {
             Ok(profile) => profile.describe(),
@@ -779,6 +845,13 @@ impl App {
             }
         }
     }
+}
+
+fn configured_runner(repo: &Path) -> String {
+    RepoConfig::load(repo)
+        .ok()
+        .and_then(|config| config.runner)
+        .unwrap_or_else(|| DEFAULT_RUNNER.into())
 }
 
 fn stops(content: &str) -> Vec<(String, Vec<markdown::Item>)> {
