@@ -105,21 +105,21 @@ impl TestRunner {
 }
 
 pub fn written(runners: &[TestRunner], changed: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Vec<Selected> {
-    select(runners, changed, exists, false)
+    select(runners, changed, exists, None)
 }
 
-pub fn affected(runners: &[TestRunner], changed: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Vec<Selected> {
-    select(runners, changed, exists, true)
+pub fn affected(runners: &[TestRunner], changed: &[PathBuf], exists: &dyn Fn(&Path) -> bool, root: &Path) -> Vec<Selected> {
+    select(runners, changed, exists, Some(root))
 }
 
-fn select(runners: &[TestRunner], changed: &[PathBuf], exists: &dyn Fn(&Path) -> bool, around: bool) -> Vec<Selected> {
+fn select(runners: &[TestRunner], changed: &[PathBuf], exists: &dyn Fn(&Path) -> bool, around: Option<&Path>) -> Vec<Selected> {
     let present: Vec<&PathBuf> = changed.iter().filter(|file| exists(file)).collect();
     let mut selected = Vec::new();
     for runner in runners {
         let written = named(present.iter().filter(|file| runner.is_test(file)));
         let mut paired = Vec::new();
         let mut sources = Vec::new();
-        if around {
+        if around.is_some() {
             for file in present.iter().filter(|file| !runner.is_test(file)) {
                 let tests = runner
                     .pairs
@@ -150,10 +150,11 @@ fn select(runners: &[TestRunner], changed: &[PathBuf], exists: &dyn Fn(&Path) ->
                 sources: Vec::new(),
             });
         }
-        if let (Some(related), false) = (&runner.related, sources.is_empty()) {
+        if let (Some(related), Some(root), false) = (&runner.related, around, sources.is_empty()) {
+            let placed = named(sources.iter().map(|source| root.join(source)));
             selected.push(Selected {
                 runner: runner.name.clone(),
-                command: related.run.replace(FILES, &quoted(&sources)),
+                command: related.run.replace(FILES, &quoted(&placed)),
                 written: Vec::new(),
                 paired: Vec::new(),
                 sources,

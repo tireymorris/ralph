@@ -1938,7 +1938,12 @@ impl Worker<'_> {
         let runners = &brief.profile.tests;
         let selected = match gate.expect {
             Expect::Fail => testing::written(runners, &git::changed_files(brief.workdir, brief.base, ".")?, &exists),
-            Expect::Pass => testing::affected(runners, &git::changed_files(brief.workdir, brief.run_base, ".")?, &exists),
+            Expect::Pass => testing::affected(
+                runners,
+                &git::changed_files(brief.workdir, brief.run_base, ".")?,
+                &exists,
+                brief.workdir,
+            ),
         };
         if selected.is_empty() {
             return match gate.expect {

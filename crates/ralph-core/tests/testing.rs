@@ -71,14 +71,14 @@ fn afterwards_the_tests_for_the_code_it_touched_are_run_as_well() {
         "app/javascript/footer.vue",
     ]);
 
-    let selected = testing::affected(&[rspec(), vitest()], &changed, &exists);
+    let selected = testing::affected(&[rspec(), vitest()], &changed, &exists, Path::new("/repo"));
 
     let commands: Vec<&str> = selected.iter().map(|tests| tests.command.as_str()).collect();
     assert_eq!(
         commands,
         [
             "bundle exec rspec 'spec/models/trip_spec.rb' 'spec/models/client_spec.rb'",
-            "yarn vitest related --run 'app/javascript/footer.vue'"
+            "yarn vitest related --run '/repo/app/javascript/footer.vue'"
         ]
     );
     assert_eq!(
@@ -91,5 +91,5 @@ fn afterwards_the_tests_for_the_code_it_touched_are_run_as_well() {
 fn a_deleted_file_and_a_file_no_runner_knows_select_nothing() {
     let changed = paths(&["spec/models/gone_spec.rb", "README.md"]);
 
-    assert_eq!(testing::affected(&[rspec(), vitest()], &changed, &exists), []);
+    assert_eq!(testing::affected(&[rspec(), vitest()], &changed, &exists, Path::new("/repo")), []);
 }
