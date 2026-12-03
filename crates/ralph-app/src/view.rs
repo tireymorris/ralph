@@ -34,6 +34,10 @@ const THUMB: (f32, f32) = (112.0, 70.0);
 const LONG_NOTE: usize = 24;
 const TOOL_CHARS: usize = 120;
 const TOOL: &str = "tool: ";
+const LATEST_CHARS: usize = 110;
+const DEMO_STOP: &str = "The demo";
+const PULL_REQUEST: &str = "pull-request";
+const PROTOTYPE: &str = "prototype";
 const COMPACT_ACTIVITY: f32 = 190.0;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
@@ -121,7 +125,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         button(text(title).size(13))
             .padding([7, 10])
             .width(Fill)
-            .style(move |_, status| toggle(app.tab() == tab, status))
+            .style(move |_, status| toggle(matches!(app.tab(), Tab::Repository | Tab::Steps), status))
             .on_press(Message::TabSelected(tab))
     };
     let repository = button(
@@ -155,7 +159,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         new,
         heading("Changes"),
         runs,
-        column![place("Settings", Tab::Repository), place("Steps", Tab::Steps)].spacing(2),
+        place("Settings", Tab::Repository),
     ]
     .spacing(14);
     container(content)
@@ -295,10 +299,7 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
             .on_press(Message::CancelPressed);
         header = header.push(cancel);
     }
-    let steps = Row::with_children(app.steps().into_iter().map(|(name, step)| chip(name, step)))
-        .spacing(2)
-        .wrap()
-        .vertical_spacing(2);
+    let stages = Row::with_children(app.stages().into_iter().map(|(name, step)| chip(name.to_owned(), step))).spacing(2);
 
     let mut main = column![].spacing(16).width(Fill).height(Fill);
     if let Some(error) = &state.error {
@@ -311,12 +312,9 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
     match app.waiting() {
         Some(Waiting::Answers { questions, .. }) => main = main.push(question_form(questions, app.answers())),
         Some(Waiting::Approval { artifact, .. }) => main = main.push(review_form(app, artifact)),
-        None => {}
+        None => main = main.push(note_form(app)),
     }
     let reviewing = matches!(app.waiting(), Some(Waiting::Approval { .. }));
-    if !asking {
-        main = main.push(note_form(app));
-    }
     let showing = match viewer(app).filter(|_| !reviewing) {
         Some(viewer) => {
             main = main.push(card(column![heading("Demo"), viewer].spacing(10)).height(Fill));
@@ -324,13 +322,29 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         }
         None => false,
     };
-    main = main.push(activity(app.log(), asking || showing, reviewing));
-
+    let quiet = asking || showing;
+    if quiet {
+        let latest = app.log().last().map(|entry| clipped(&entry.text, LATEST_CHARS)).unwrap_or_default();
+        let label = if app.details_open() { "Hide details" } else { "Show details" };
+        let toggle = button(text(label).size(12).color(MUTED))
+            .padding([4, 8])
+            .style(button::text)
+            .on_press(Message::DetailsToggled);
+        main = main.push(
+            row![text(latest).size(12).color(FAINT).width(Fill), toggle]
+                .spacing(10)
+                .align_y(Center),
+        );
+    }
+    let open = !quiet || app.details_open();
+    if open {
+        main = main.push(activity(app.log(), quiet, reviewing));
+    }
     let mut body = row![main].spacing(16).height(Fill);
-    if let Some(details) = details(app).filter(|_| app.tour().is_empty()) {
+    if let Some(details) = details(app).filter(|_| app.details_open() || !quiet) {
         body = body.push(details);
     }
-    column![header, steps, body].spacing(14).height(Fill).into()
+    column![header, stages, body].spacing(14).height(Fill).into()
 }
 
 fn note_form(app: &App) -> Element<'_, Message> {
@@ -456,7 +470,13 @@ fn tour(app: &App) -> Option<Element<'_, Message>> {
     ]
     .spacing(8)
     .align_y(Center);
-    let stop = scroll(markdown::view_with(items, prose(), &Document)).width(Fill).height(Fill);
+    let stop: Element<'_, Message> = match viewer(app).filter(|_| heading == DEMO_STOP) {
+        Some(viewer) => viewer,
+        None => scroll(markdown::view_with(items, prose(), &Document))
+            .width(Fill)
+            .height(Fill)
+            .into(),
+    };
     Some(
         row![list, column![bar, stop].spacing(12).width(Fill)]
             .spacing(16)
@@ -467,6 +487,7 @@ fn tour(app: &App) -> Option<Element<'_, Message>> {
 
 fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
     let document = markdown::view_with(app.review().unwrap_or_default(), prose(), &Document);
+    let publishing = artifact == PULL_REQUEST;
     let feedback = text_editor(app.critique())
         .placeholder("What should change?")
         .on_action(Message::FeedbackEdited)
@@ -479,16 +500,26 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         .padding([9, 14])
         .style(|_, status| outline(INK, status))
         .on_press(Message::RevisePressed);
-    let approve = button(text("Approve").size(14))
+    let approve = button(text(if publishing { "Publish" } else { "Approve" }).size(14))
         .padding([9, 18])
         .style(|_, status| solid(GOOD, status))
         .on_press(Message::ApprovePressed);
+    let mut actions = row![feedback, revise].spacing(8).align_y(iced::Bottom);
+    if publishing {
+        let later = button(text("Not now").size(14))
+            .padding([9, 14])
+            .style(|_, status| outline(INK, status))
+            .on_press(Message::DeclinePressed);
+        actions = actions.push(later);
+    }
+    let actions = actions.push(approve);
     let document = scroll(document).width(Fill).height(Fill);
     let touring = tour(app);
-    let title = if touring.is_some() {
-        "Review the change".to_owned()
-    } else {
-        format!("Review the {artifact}")
+    let title = match artifact {
+        _ if touring.is_some() => "Review the change".to_owned(),
+        PROTOTYPE => "Does this look right?".to_owned(),
+        PULL_REQUEST => "Publish these pull requests?".to_owned(),
+        _ => format!("Review the {artifact}"),
     };
     let body: Element<'_, Message> = match (touring, viewer(app)) {
         (Some(tour), _) => tour,
@@ -498,12 +529,7 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
             .into(),
         (None, None) => document.into(),
     };
-    let content = column![
-        attention(title),
-        body,
-        row![feedback, revise, approve].spacing(8).align_y(iced::Bottom)
-    ]
-    .spacing(12);
+    let content = column![attention(title), body, actions].spacing(12);
     card(content).height(Fill).style(|_| raised(Color { a: 0.55, ..WARN })).into()
 }
 
@@ -766,7 +792,7 @@ fn settings_page<'a>(app: &'a App) -> Element<'a, Message> {
         card(column![column![heading(title), text(about).size(12).color(FAINT)].spacing(4), body].spacing(12))
     };
     let page = column![
-        text("Settings").size(22),
+        settings_head(app),
         setup_card(app, !app.environment_lines().is_empty()),
         section("Flows", "What Ralph replays in your app before and after each change.", flows),
         section(
@@ -780,6 +806,24 @@ fn settings_page<'a>(app: &'a App) -> Element<'a, Message> {
     scroll(container(page).center_x(Fill)).height(Fill).into()
 }
 
+fn settings_head(app: &App) -> Element<'_, Message> {
+    let part = |title: &'static str, tab: Tab| {
+        button(text(title).size(13))
+            .padding([6, 12])
+            .style(move |_, status| toggle(app.tab() == tab, status))
+            .on_press(Message::TabSelected(tab))
+    };
+    row![
+        text("Settings").size(22),
+        space::horizontal(),
+        part("Repository", Tab::Repository),
+        part("Steps", Tab::Steps)
+    ]
+    .spacing(6)
+    .align_y(Center)
+    .into()
+}
+
 fn kind_look(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "agent" => ("Agent", "An agent follows the instructions below."),
@@ -787,11 +831,21 @@ fn kind_look(kind: &str) -> (&'static str, &'static str) {
             "Questions",
             "Asks you about anything it can't work out, then waits for your answers.",
         ),
-        "prototype" => ("Prototype", "Builds a throwaway prototype when the design has a user interface."),
+        "prototype" => (
+            "Proposal",
+            "Mocks the change quickly and records it, so you see it before any real code.",
+        ),
+        "plan" => (
+            "Plan",
+            "Plans the code, has the plan reviewed, and splits it into small pull requests.",
+        ),
         "slices" => ("Slices", "Splits the work into slices, one pull request each."),
         "gate" => ("Check", "Runs the repository's commands and sends a wrong result back to an agent."),
         "review" => ("Review", "An agent reviews the change and another fixes what it finds."),
-        "verify" => ("Flows", "Starts your app and replays every flow, with the change and without it."),
+        "verify" => (
+            "Result",
+            "Replays every flow with the change and without it, then walks you through the change.",
+        ),
         "demo" => ("Demo", "Records a demo of the flows this change added or changed."),
         "publish" => ("Pull requests", "Pushes the branches and opens draft pull requests."),
         _ => ("Step", ""),
@@ -956,9 +1010,8 @@ fn steps_page(app: &App) -> Element<'_, Message> {
         );
     }
     body = body.push(actions.push(save));
-    row![scroll(list).width(STEPS_WIDTH).height(Fill), card(body).height(Fill)]
-        .spacing(16)
-        .into()
+    let steps = row![scroll(list).width(STEPS_WIDTH).height(Fill), card(body).height(Fill)].spacing(16);
+    column![settings_head(app), steps].spacing(12).into()
 }
 
 fn step_form(step: &RawPhase) -> Element<'_, Message> {
@@ -992,7 +1045,7 @@ fn step_form(step: &RawPhase) -> Element<'_, Message> {
         |label: &'static str, input: Element<'static, Message>| row![text(label).size(13).color(MUTED), input].spacing(8).align_y(Center);
     let mut options = row![].spacing(20).align_y(Center);
     let kind = step.kind.as_str();
-    let approves = matches!(kind, "prototype" | "slices" | "verify" | "publish") || (kind == "agent" && step.produces.is_some());
+    let approves = matches!(kind, "prototype" | "plan" | "slices" | "verify" | "publish") || (kind == "agent" && step.produces.is_some());
     if approves {
         options = options.push(option(
             "Wait for my approval",

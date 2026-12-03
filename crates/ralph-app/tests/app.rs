@@ -211,7 +211,7 @@ fn a_step_is_renamed_given_its_own_instructions_reordered_and_the_standard_steps
 
     assert_eq!(app.error(), None);
     let names: Vec<&str> = app.step_rows().iter().map(|step| step.name.as_str()).collect();
-    assert_eq!(names[..4], ["clarify", "tech-plan", "threat-model", "prototype"]);
+    assert_eq!(names[..4], ["proposal", "tech-plan", "threat-model", "tests"]);
     assert!(dir.path().join(".ralph/fragments/threat-model.md").exists());
     let config = std::fs::read_to_string(dir.path().join(".ralph/config.toml")).unwrap();
     assert!(
@@ -223,11 +223,11 @@ fn a_step_is_renamed_given_its_own_instructions_reordered_and_the_standard_steps
     app.update(Message::StepMoved(true));
     app.update(Message::StepRemoved);
     assert_eq!(app.step_rows()[1].name, "tech-plan");
-    assert_eq!(app.step_rows().len(), 13);
+    assert_eq!(app.step_rows().len(), 10);
 
     app.update(Message::StepsResetPressed);
 
-    assert_eq!(app.step_rows()[1].name, "design");
+    assert_eq!(app.step_rows()[1].name, "plan");
     assert!(!app.customised());
 }
 
@@ -235,10 +235,10 @@ fn a_step_is_renamed_given_its_own_instructions_reordered_and_the_standard_steps
 fn steps_that_cannot_run_are_not_saved_and_the_reason_is_shown() {
     let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
-    let slices = app.step_rows().iter().position(|step| step.kind == "slices").unwrap();
-    app.update(Message::StepSelected(slices));
+    let plan = app.step_rows().iter().position(|step| step.kind == "plan").unwrap();
+    app.update(Message::StepSelected(plan));
     app.update(Message::StepRemoved);
-    assert!(app.addable().contains(&"slices"));
+    assert!(app.addable().contains(&"plan"));
     app.update(Message::FragmentSavePressed);
 
     assert!(app.error().is_some_and(|error| error.contains("slices")), "{:?}", app.error());
@@ -278,7 +278,8 @@ fn setting_up_from_settings_tries_how_to_start_the_app_and_saves_it_once_approve
     tick_until(&mut app, waiting_for_approval);
 
     assert_eq!((app.tab(), app.setup_hint()), (Tab::Runs, ""));
-    assert!(shows(&app, "Review the environment") && shows(&app, "setup"));
+    assert!(shows(&app, "Review the environment"));
+    assert_eq!(app.stages(), [("Set up", Step::Current)]);
     assert!(app.environment_lines().is_empty(), "nothing is saved before approval");
 
     app.update(Message::ApprovePressed);
@@ -318,7 +319,10 @@ fn the_pipeline_is_shown() {
     let dir = ralph_core::testkit::git_repo();
     let app = app(&dir, MockRunner::with_lines(["x"]));
 
-    assert_eq!(app.pipeline_lines()[1], "design: Writes the design. Waits for your approval.");
+    assert_eq!(
+        app.pipeline_lines()[1],
+        "plan: Writes the plan for the code, has it reviewed for code quality, and splits it into small pull requests. Waits for your approval."
+    );
 }
 
 #[test]
@@ -454,7 +458,9 @@ fn a_runs_demo_is_listed_with_its_files() {
     let demo = section(&app, "Demo");
     assert_eq!((demo.rows[0].title.as_str(), demo.rows[0].links.len()), ("tour", 1));
     assert!(demo.rows[0].links[0].target.ends_with("transcript.txt"));
-    assert!(shows(&app, "tour") && shows(&app, "transcript.txt"));
+    assert!(!shows(&app, "transcript.txt") && shows(&app, "Show details"));
+    app.update(Message::DetailsToggled);
+    assert!(shows(&app, "tour") && shows(&app, "transcript.txt") && shows(&app, "Hide details"));
     assert!(app.gallery().is_empty(), "a demo of commands has no pictures");
     assert!(
         app.transcript().is_some_and(|said| said.contains("hello")),
@@ -476,10 +482,14 @@ fn the_phases_of_the_selected_run_show_how_far_it_has_come() {
     start(&mut app);
     tick_until(&mut app, waiting_for_approval);
 
-    let steps = app.steps();
-    assert_eq!((steps[0].0.as_str(), steps[0].1), ("clarify", Step::Done));
-    assert_eq!((steps[1].0.as_str(), steps[1].1), ("design", Step::Current));
-    assert_eq!(steps.last().map(|step| step.1), Some(Step::Pending));
+    let stages = |app: &App| app.stages().into_iter().map(|stage| stage.1).collect::<Vec<_>>();
+    assert_eq!(app.stages()[0], ("Proposal", Step::Current));
+    assert!(shows(&app, "Proposal") && shows(&app, "Plan") && shows(&app, "Build") && shows(&app, "Result"));
+    assert!(!shows(&app, "recheck"), "the steps themselves stay in settings");
+
+    app.update(Message::ApprovePressed);
+    tick_until(&mut app, |app| app.stages()[1].1 == Step::Current && waiting_for_approval(app));
+    assert_eq!(stages(&app), [Step::Done, Step::Current, Step::Pending, Step::Pending]);
 }
 
 #[test]
@@ -491,7 +501,7 @@ fn the_activity_log_marks_phases_and_keeps_long_documents_out() {
     tick_until(&mut app, waiting_for_approval);
 
     let log = app.log();
-    assert!(log.iter().any(|entry| entry.tone == Tone::Phase && entry.text == "design"));
+    assert!(log.iter().any(|entry| entry.tone == Tone::Phase && entry.text == "proposal"));
     assert!(
         log.iter()
             .any(|entry| entry.tone == Tone::Plain && entry.text == "reading the code")
@@ -499,7 +509,7 @@ fn the_activity_log_marks_phases_and_keeps_long_documents_out() {
     let waiting = log.last().unwrap();
     assert_eq!(
         (waiting.tone, waiting.text.as_str()),
-        (Tone::Wait, "waiting for approval of the design")
+        (Tone::Wait, "waiting for approval of the prototype")
     );
     assert!(app.review().is_some(), "the document itself is shown in the review card");
 }
@@ -524,7 +534,7 @@ fn a_change_is_written_on_its_own_screen_and_then_its_run_takes_over() {
 
 #[test]
 fn questions_are_answered_in_the_app_before_the_design_is_written() {
-    let dir = ralph_core::testkit::git_repo();
+    let dir = ralph_core::testkit::classic_repo();
     let runner = MockRunner::with_lines(["x"]).writing("clarify-questions", "- Which database?\n- Behind a flag?\n");
     let mut app = interactive_app(&dir, runner.clone());
     start(&mut app);
@@ -543,7 +553,7 @@ fn questions_are_answered_in_the_app_before_the_design_is_written() {
 
 #[test]
 fn a_design_can_be_sent_back_and_then_approved_in_the_app() {
-    let dir = ralph_core::testkit::git_repo();
+    let dir = ralph_core::testkit::classic_repo();
     let runner = MockRunner::with_lines(["x"]);
     let mut app = interactive_app(&dir, runner.clone());
     start(&mut app);
@@ -611,7 +621,7 @@ fn a_run_started_with_the_pause_box_ticked_waits_between_slices() {
 
 #[test]
 fn a_prototypes_screenshots_are_shown_while_it_waits_for_approval() {
-    let dir = ralph_core::testkit::git_repo();
+    let dir = ralph_core::testkit::classic_repo();
     let design = ralph_core::runner::MOCK_DESIGN.replace("User interface: no", "User interface: yes");
     let runner = MockRunner::with_lines(["x"])
         .writing("design", design)
@@ -630,8 +640,8 @@ fn a_prototypes_screenshots_are_shown_while_it_waits_for_approval() {
 
     assert_eq!(app.prototype_screenshots().len(), 1);
     assert!(app.prototype_screenshots()[0].ends_with("page.png"));
-    assert_eq!(app.shots()[0].caption, "Prototype, 1 of 1");
-    assert!(shows(&app, "Prototype, 1 of 1") && !shows(&app, "Next"));
+    assert_eq!(app.shots()[0].caption, "Proposal, 1 of 1");
+    assert!(shows(&app, "Proposal, 1 of 1") && !shows(&app, "Next"));
 }
 
 #[test]
@@ -671,6 +681,63 @@ fn feedback_typed_on_a_finished_run_adds_a_slice_to_it() {
     assert!(shows(&app, "2. Tidy the names") && shows(&app, "follow-up: Tidy the names"));
 }
 
+fn publishing_repo() -> (tempfile::TempDir, tempfile::TempDir) {
+    let dir = ralph_core::testkit::git_repo();
+    let origin = tempfile::tempdir().unwrap();
+    ralph_core::testkit::git(origin.path(), &["init", "-q", "--bare"]);
+    ralph_core::testkit::git(dir.path(), &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+    let config = "[[pipeline]]\nname = \"implement\"\nkind = \"agent\"\nprompt = \"implement\"\n\n[[pipeline]]\nname = \"publish\"\nkind = \"publish\"\nprompt = \"pr-description\"\ncommand = [\"false\"]\n";
+    std::fs::create_dir_all(dir.path().join(".ralph")).unwrap();
+    std::fs::write(dir.path().join(".ralph/config.toml"), config).unwrap();
+    (dir, origin)
+}
+
+#[test]
+fn publishing_is_offered_at_the_end_and_can_be_left_for_later() {
+    let (dir, _origin) = publishing_repo();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]).touching("thing.txt").committing());
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+    assert!(shows(&app, "Publish these pull requests?") && shows(&app, "Publish") && !shows(&app, "Approve"));
+
+    app.update(Message::DeclinePressed);
+
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    assert!(app.log().iter().any(|entry| entry.text.contains("not published")));
+}
+
+#[test]
+fn a_proposal_is_watched_and_sent_back_before_the_plan_is_reviewed() {
+    let dir = ralph_core::testkit::git_repo();
+    let flow = "[[step]]\nrun = \"cat notes.txt\"\nsnapshot = \"notes\"\n";
+    let runner = MockRunner::with_lines(["x"])
+        .writing_file("notes.txt", "remember the milk\n")
+        .writing_file(".ralph/flows/notes.toml", flow)
+        .committing();
+    let mut app = interactive_app(&dir, runner.clone());
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+
+    assert!(shows(&app, "Does this look right?") && !shows(&app, "ACTIVITY"));
+    assert!(
+        app.transcript().is_some_and(|said| said.contains("remember the milk")),
+        "{:?}",
+        app.transcript()
+    );
+
+    app.update(Message::FeedbackChanged("bigger text".into()));
+    app.update(Message::RevisePressed);
+    tick_until(&mut app, waiting_for_approval);
+    assert!(runner.prompts().iter().any(|prompt| prompt.contains("bigger text")));
+
+    app.update(Message::ApprovePressed);
+    tick_until(
+        &mut app,
+        |app| matches!(app.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "plan"),
+    );
+    assert!(shows(&app, "Review the plan"));
+}
+
 fn on_screen(capability: Capability) -> &'static str {
     match capability {
         Capability::StartRun => "Start",
@@ -678,6 +745,7 @@ fn on_screen(capability: Capability) -> &'static str {
         Capability::AnswerQuestions => "Send answers",
         Capability::Approve => "Approve",
         Capability::Revise => "Request changes",
+        Capability::Decline => "Not now",
         Capability::SetUp => "Set up",
         Capability::SaveFragment => "Save",
         Capability::ResetFragment => "Use the built-in instructions",
@@ -686,7 +754,7 @@ fn on_screen(capability: Capability) -> &'static str {
         Capability::ListRuns => "CHANGES",
         Capability::ShowRun => "Completed",
         Capability::ListSlices => "SLICES",
-        Capability::ShowPrototype => "Prototype, 1 of 1",
+        Capability::ShowPrototype => "Proposal, 1 of 1",
         Capability::WatchRun => "ACTIVITY",
         Capability::ShowProfile => "CHECKS",
         Capability::ListFragments => "SHARED BY SEVERAL STEPS",
@@ -707,7 +775,7 @@ fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
     let mut seen: Vec<String> = Vec::new();
     let waiting_on = |artifact: &'static str| move |app: &App| matches!(app.waiting(), Some(Waiting::Approval { artifact: waiting, .. }) if waiting == artifact);
 
-    let dir = ralph_core::testkit::git_repo();
+    let dir = ralph_core::testkit::classic_repo();
     std::fs::create_dir_all(dir.path().join(".ralph/fragments")).unwrap();
     std::fs::write(dir.path().join(".ralph/fragments/tdd.md"), "my tdd rules").unwrap();
     let design = ralph_core::runner::MOCK_DESIGN.replace("User interface: no", "User interface: yes");
@@ -750,8 +818,16 @@ fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
     tick_until(&mut app, waiting_on("differences"));
     app.update(Message::ApprovePressed);
     tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    app.update(Message::DetailsToggled);
     seen.extend(shown(&app));
     app.update(Message::TabSelected(Tab::Steps));
+    seen.extend(shown(&app));
+
+    let (dir, _origin) = publishing_repo();
+    let mut app = interactive_app(&dir, MockRunner::with_lines(["x"]).touching("thing.txt").committing());
+    app.update(Message::AutoToggled(true));
+    start(&mut app);
+    tick_until(&mut app, waiting_on("pull-request"));
     seen.extend(shown(&app));
 
     for capability in Capability::ALL {

@@ -8,11 +8,13 @@ use ralph_core::id::RunId;
 use ralph_core::pipeline::{Pipeline, RawPhase};
 use ralph_core::present;
 pub use ralph_core::present::{Entry, Section, Step, Tone};
-use ralph_core::state::{RunState, RunSummary, Waiting};
+use ralph_core::state::{Demo, RunState, RunSummary, Waiting};
 
 const RECENTS: usize = 8;
 const SETUP_STEPS: [&str; 1] = ["setup"];
-const SINGLE_KINDS: [&str; 7] = ["ask", "prototype", "slices", "review", "verify", "demo", "publish"];
+const SINGLE_KINDS: [&str; 8] = ["ask", "prototype", "plan", "slices", "review", "verify", "demo", "publish"];
+const PROTOTYPE: &str = "prototype";
+const STAGES: [&str; 4] = ["Proposal", "Plan", "Build", "Result"];
 const TOUR: &str = "tour";
 const FRAMES: &str = "frames";
 const STOP: &str = "## ";
@@ -76,6 +78,8 @@ pub enum Message {
     StepRemoved,
     StepAdded(&'static str),
     StepsResetPressed,
+    DeclinePressed,
+    DetailsToggled,
     StopSelected(usize),
     StopStepped(bool),
     ShotSelected(usize),
@@ -109,6 +113,7 @@ pub struct App {
     shot: usize,
     playing: bool,
     reel: Vec<PathBuf>,
+    details_open: bool,
     frame: usize,
     transcript: Option<(PathBuf, String)>,
     engine: Engine,
@@ -162,6 +167,7 @@ impl App {
             shot: 0,
             playing: false,
             reel: Vec::new(),
+            details_open: false,
             frame: 0,
             transcript: None,
             engine,
@@ -507,6 +513,12 @@ impl App {
                     self.dispatch(Command::Approve { run });
                 }
             }
+            Message::DeclinePressed => {
+                if let Some(run) = self.selected.clone() {
+                    self.dispatch(Command::Decline { run });
+                }
+            }
+            Message::DetailsToggled => self.details_open = !self.details_open,
             Message::CancelPressed => {
                 if let Some(run) = self.selected.clone() {
                     self.dispatch(Command::CancelRun { run });
@@ -676,6 +688,45 @@ impl App {
             .unwrap_or_default()
     }
 
+    pub fn stages(&self) -> Vec<(&'static str, Step)> {
+        let steps = self.steps();
+        let mut built = false;
+        let mut stages: Vec<(&'static str, Vec<Step>)> = Vec::new();
+        for (name, step) in steps {
+            let known = self.saved_steps.iter().find(|saved| saved.name == name);
+            let per_slice = known.is_some_and(|saved| saved.per_slice == Some(true));
+            built = built || per_slice;
+            let stage = match known.map(|saved| saved.kind.as_str()) {
+                None => "Set up",
+                Some(_) if per_slice => STAGES[2],
+                Some("ask" | "prototype") => STAGES[0],
+                Some("verify" | "demo" | "publish") => STAGES[3],
+                Some(_) if built => STAGES[3],
+                Some(_) => STAGES[1],
+            };
+            match stages.last_mut().filter(|(last, _)| *last == stage) {
+                Some((_, steps)) => steps.push(step),
+                None => stages.push((stage, vec![step])),
+            }
+        }
+        let overall = |steps: &[Step]| {
+            if steps.contains(&Step::Failed) {
+                Step::Failed
+            } else if steps.iter().all(|step| *step == Step::Done) {
+                Step::Done
+            } else if steps.iter().all(|step| *step == Step::Pending) {
+                Step::Pending
+            } else {
+                Step::Current
+            }
+        };
+        stages.into_iter().map(|(stage, steps)| (stage, overall(&steps))).collect()
+    }
+
+    pub fn details_open(&self) -> bool {
+        self.details_open
+    }
+
     pub fn sections(&self) -> Vec<Section> {
         let reviewing = matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "differences" || artifact == TOUR);
         let mut sections = self.selected_state().map(present::sections).unwrap_or_default();
@@ -769,14 +820,26 @@ impl App {
             };
             paths.iter().enumerate().map(shot).collect()
         };
-        if matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "prototype") {
-            return numbered("Prototype", self.prototype_screenshots(), None);
+        let recorded = self.recordings();
+        if recorded.is_empty() && self.proposing() {
+            return numbered("Proposal", self.prototype_screenshots(), None);
         }
-        let demos = self.selected_run().map(|run| run.state.demos.as_slice()).unwrap_or_default();
-        demos
+        recorded
             .iter()
             .flat_map(|demo| numbered(&demo.flow, &demo.screenshots, demo.transcript.as_ref()))
             .collect()
+    }
+
+    fn proposing(&self) -> bool {
+        matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == PROTOTYPE)
+    }
+
+    fn recordings(&self) -> &[Demo] {
+        let Some(state) = self.selected_state() else { return &[] };
+        match state.prototype.as_ref().filter(|_| self.proposing()) {
+            Some(proposal) => &proposal.demos,
+            None => &state.demos,
+        }
     }
 
     pub fn shot(&self) -> usize {
@@ -828,10 +891,9 @@ impl App {
     fn read_transcript(&mut self) {
         let shots = self.shots();
         self.shot = self.shot.min(shots.len().saturating_sub(1));
-        let demos = self.selected_run().map(|run| run.state.demos.as_slice()).unwrap_or_default();
         let wanted = match shots.get(self.shot) {
             Some(shot) => shot.transcript.clone(),
-            None => demos.iter().find_map(|demo| demo.transcript.clone()),
+            None => self.recordings().iter().find_map(|demo| demo.transcript.clone()),
         };
         if wanted.as_ref() != self.transcript.as_ref().map(|(path, _)| path) {
             self.transcript = wanted.and_then(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text)));
