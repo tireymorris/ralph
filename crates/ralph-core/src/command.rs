@@ -1,13 +1,11 @@
 use serde::Serialize;
 
 use crate::id::RunId;
-use crate::pipeline::RawPhase;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     StartRun { prompt: String, auto: bool, pause: bool },
     CancelRun { run: RunId },
-    AnswerQuestions { run: RunId, answers: Vec<String> },
     Approve { run: RunId },
     Revise { run: RunId, feedback: String },
     Decline { run: RunId },
@@ -16,15 +14,12 @@ pub enum Command {
     SetUp { hint: String, auto: bool },
     SaveFragment { name: String, text: String },
     ResetFragment { name: String },
-    SavePipeline { steps: Vec<RawPhase> },
-    ResetPipeline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     StartRun,
     CancelRun,
-    AnswerQuestions,
     Approve,
     Revise,
     Decline,
@@ -34,16 +29,13 @@ pub enum Capability {
     ListRuns,
     ShowRun,
     ListSlices,
-    ShowPrototype,
+    ShowProposal,
     WatchRun,
     ShowProfile,
     ListFragments,
     ShowFragment,
     SaveFragment,
     ResetFragment,
-    SavePipeline,
-    ResetPipeline,
-    ShowPipeline,
     ShowEnvironment,
     ListFlows,
     ShowFlowResults,
@@ -52,10 +44,9 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 27] = [
+    pub const ALL: [Capability; 23] = [
         Capability::StartRun,
         Capability::CancelRun,
-        Capability::AnswerQuestions,
         Capability::Approve,
         Capability::Revise,
         Capability::Decline,
@@ -65,16 +56,13 @@ impl Capability {
         Capability::ListRuns,
         Capability::ShowRun,
         Capability::ListSlices,
-        Capability::ShowPrototype,
+        Capability::ShowProposal,
         Capability::WatchRun,
         Capability::ShowProfile,
         Capability::ListFragments,
         Capability::ShowFragment,
         Capability::SaveFragment,
         Capability::ResetFragment,
-        Capability::SavePipeline,
-        Capability::ResetPipeline,
-        Capability::ShowPipeline,
         Capability::ShowEnvironment,
         Capability::ListFlows,
         Capability::ShowFlowResults,
@@ -88,7 +76,6 @@ impl Command {
         match self {
             Command::StartRun { .. } => Capability::StartRun,
             Command::CancelRun { .. } => Capability::CancelRun,
-            Command::AnswerQuestions { .. } => Capability::AnswerQuestions,
             Command::Approve { .. } => Capability::Approve,
             Command::Revise { .. } => Capability::Revise,
             Command::Decline { .. } => Capability::Decline,
@@ -97,8 +84,6 @@ impl Command {
             Command::SetUp { .. } => Capability::SetUp,
             Command::SaveFragment { .. } => Capability::SaveFragment,
             Command::ResetFragment { .. } => Capability::ResetFragment,
-            Command::SavePipeline { .. } => Capability::SavePipeline,
-            Command::ResetPipeline => Capability::ResetPipeline,
         }
     }
 }
@@ -108,7 +93,6 @@ impl Command {
 pub enum Outcome {
     RunStarted { run: RunId },
     CancelRequested { run: RunId },
-    Answered { run: RunId },
     Approved { run: RunId },
     Declined { run: RunId },
     RevisionRequested { run: RunId },
@@ -116,5 +100,4 @@ pub enum Outcome {
     FollowUpStarted { run: RunId },
     FragmentSaved { name: String },
     FragmentReset { name: String },
-    PipelineSaved,
 }

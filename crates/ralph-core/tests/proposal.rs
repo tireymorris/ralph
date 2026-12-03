@@ -51,7 +51,7 @@ fn mocking() -> MockRunner {
         .writing_file("notes.txt", "remember the milk\n")
         .writing_file(".ralph/flows/notes.toml", FLOW)
         .committing()
-        .writing("prototype", NOTES)
+        .writing("proposal", NOTES)
         .writing("tour", TOUR)
 }
 
@@ -63,12 +63,8 @@ fn a_change_stops_for_a_recorded_proposal_then_a_plan_then_the_result() {
     let (engine, run, state) = start(repo.path(), &runner);
 
     let (artifact, content) = approval(&state);
-    assert_eq!(artifact, "prototype");
-    assert!(
-        content.contains("## What I assumed") && content.contains("1 recording to look at"),
-        "{content}"
-    );
-    let proposal = state.prototype.as_ref().unwrap();
+    assert_eq!((artifact, content), ("proposal", NOTES.trim()));
+    let proposal = state.proposal.as_ref().unwrap();
     assert_eq!(proposal.demos.len(), 1);
     assert!(
         fs::read_to_string(proposal.demos[0].transcript.as_ref().unwrap())
@@ -120,10 +116,53 @@ fn a_reviewer_sends_the_plan_back_before_anyone_reads_it() {
 #[test]
 fn a_change_with_nothing_to_show_goes_straight_to_the_plan() {
     let repo = git_repo();
-    let runner = MockRunner::with_lines(["x"]).writing("prototype", "Nothing to show: it only renames a module.\n");
+    let runner = MockRunner::with_lines(["x"]).writing("proposal", "Nothing to show: it only renames a module.\n");
 
     let (_engine, _run, state) = start(repo.path(), &runner);
 
     assert_eq!(approval(&state).0, "plan");
-    assert!(state.prototype.is_none());
+    assert!(state.proposal.is_none());
+}
+
+#[test]
+fn the_mock_is_built_on_its_own_branch_and_only_its_flow_reaches_the_real_change() {
+    let repo = git_repo();
+    let runner = MockRunner::with_lines(["x"])
+        .touching_when("You are mocking up", "mock-page.html")
+        .writing_file("notes.txt", "remember the milk\n")
+        .writing_file(".ralph/flows/notes.toml", FLOW)
+        .writing("proposal", NOTES);
+
+    let (engine, run, state) = start(repo.path(), &runner);
+
+    let mock = format!("ralph/{run}-proposal");
+    assert_eq!(state.proposal.as_ref().unwrap().branch, mock);
+    assert_eq!(git(state.worktree.as_ref().unwrap(), &["branch", "--show-current"]), mock);
+
+    let state = approve(&engine, &run);
+
+    let worktree = state.worktree.clone().unwrap();
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), format!("ralph/{run}"));
+    assert!(!worktree.join("mock-page.html").exists(), "the mock's code stays on its own branch");
+    assert!(git(repo.path(), &["ls-tree", "-r", "--name-only", &mock]).contains("mock-page.html"));
+    let planning = runner
+        .prompts()
+        .into_iter()
+        .find(|prompt| prompt.contains("You are planning the code"))
+        .unwrap();
+    assert!(planning.contains("## What I assumed") && planning.contains(&mock), "{planning}");
+}
+
+#[test]
+fn a_proposal_that_recorded_nothing_says_so_and_names_its_branch() {
+    let repo = git_repo();
+
+    let (_engine, run, state) = start(repo.path(), &MockRunner::with_lines(["x"]));
+
+    let (artifact, content) = approval(&state);
+    assert_eq!(artifact, "proposal");
+    assert!(
+        content.ends_with(&format!("Nothing was recorded. The mock is on the branch `ralph/{run}-proposal`.")),
+        "{content}"
+    );
 }

@@ -56,22 +56,7 @@ fn noted(events: &[Event], needle: &str) -> bool {
         .any(|event| matches!(event, Event::Output { text } if text.contains(needle)))
 }
 
-const ONE_GATE: &str = r#"
-[commands]
-test = "cat fixed.txt"
-
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "checks"
-kind = "gate"
-commands = ["test"]
-fix = "fix"
-attempts = 2
-"#;
+const ONE_CHECK: &str = "[commands]\ntest = \"cat fixed.txt\"\n";
 
 #[test]
 fn the_tests_must_fail_before_the_change_and_pass_after_it() {
@@ -118,7 +103,7 @@ fn a_task_with_nothing_to_test_skips_the_failing_test_gate() {
 #[test]
 fn a_failing_check_is_sent_back_to_the_agent_and_checked_again() {
     let repo = git_repo();
-    configure(repo.path(), ONE_GATE);
+    configure(repo.path(), ONE_CHECK);
     let runner = MockRunner::with_lines(["x"]).touching_when("No such file", "fixed.txt");
 
     let (state, events) = run_to_end(repo.path(), &runner);
@@ -126,39 +111,23 @@ fn a_failing_check_is_sent_back_to_the_agent_and_checked_again() {
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert_eq!(checks(&events), [("checks", false), ("checks", true)]);
     assert_eq!(recoveries(&events), 1);
-    let fix_prompt = runner.prompts().pop().unwrap();
+    let prompts = runner.prompts();
     assert!(
-        fix_prompt.contains("cat fixed.txt") && fix_prompt.contains("No such file"),
-        "{fix_prompt}"
+        prompts
+            .iter()
+            .any(|prompt| prompt.contains("cat fixed.txt") && prompt.contains("No such file"))
     );
 }
 
 #[test]
 fn a_check_that_keeps_failing_fails_the_run_after_the_allowed_attempts() {
     let repo = git_repo();
-    configure(repo.path(), ONE_GATE);
+    configure(repo.path(), ONE_CHECK);
     let runner = MockRunner::with_lines(["x"]);
 
     let (state, events) = run_to_end(repo.path(), &runner);
 
     assert_eq!(state.status, Status::Failed);
     assert!(state.error.unwrap().contains("No such file"));
-    assert_eq!(recoveries(&events), 2);
-    assert_eq!(runner.prompts().len(), 3);
-}
-
-#[test]
-fn gate_options_are_validated() {
-    let repo = git_repo();
-    let gate = |extra: &str| {
-        format!("[commands]\ntest = \"true\"\n\n[[pipeline]]\nname = \"checks\"\nkind = \"gate\"\ncommands = [\"test\"]\n{extra}\n")
-    };
-    let error = |extra: &str| {
-        configure(repo.path(), &gate(extra));
-        Engine::open(repo.path()).pipeline().unwrap_err().to_string()
-    };
-
-    assert!(error("fix = \"nope\"").contains("no fragment named \"nope\""));
-    assert!(error("expect = \"maybe\"").contains("\"pass\" or \"fail\""));
-    assert!(error("attempts = 2").contains("`attempts` needs `fix`"));
+    assert_eq!(recoveries(&events), 3);
 }

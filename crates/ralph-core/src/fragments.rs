@@ -11,12 +11,10 @@ use crate::config;
 use crate::error::{Error, Result};
 
 const EXTENSION: &str = "md";
-const BUILTIN: [(&str, &str); 24] = [
+const BUILTIN: [(&str, &str); 21] = [
     ("address-review", include_str!("../fragments/address-review.md")),
-    ("clarify", include_str!("../fragments/clarify.md")),
     ("commit-rules", include_str!("../fragments/commit-rules.md")),
     ("conventions", include_str!("../fragments/conventions.md")),
-    ("design", include_str!("../fragments/design.md")),
     ("fix", include_str!("../fragments/fix.md")),
     ("fix-flow", include_str!("../fragments/fix-flow.md")),
     ("flows", include_str!("../fragments/flows.md")),
@@ -25,7 +23,6 @@ const BUILTIN: [(&str, &str); 24] = [
     ("plan-review", include_str!("../fragments/plan-review.md")),
     ("pr-description", include_str!("../fragments/pr-description.md")),
     ("proposal", include_str!("../fragments/proposal.md")),
-    ("prototype", include_str!("../fragments/prototype.md")),
     ("repo-context", include_str!("../fragments/repo-context.md")),
     ("review", include_str!("../fragments/review.md")),
     ("setup", include_str!("../fragments/setup.md")),
@@ -140,13 +137,10 @@ impl Fragments {
     }
 }
 
-const TITLES: [(&str, &str); 24] = [
+const TITLES: [(&str, &str); 21] = [
     ("proposal", "Mocking the proposal"),
     ("plan", "Planning the code"),
     ("plan-review", "Reviewing the plan"),
-    ("clarify", "Asking you questions"),
-    ("design", "Writing the design"),
-    ("prototype", "Building the prototype"),
     ("slices", "Planning slices"),
     ("write-tests", "Writing tests"),
     ("tests-must-fail", "Repairing tests that pass too early"),

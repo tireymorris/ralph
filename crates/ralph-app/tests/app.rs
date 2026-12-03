@@ -754,7 +754,7 @@ fn on_screen(capability: Capability) -> &'static str {
         Capability::ListRuns => "CHANGES",
         Capability::ShowRun => "Completed",
         Capability::ListSlices => "SLICES",
-        Capability::ShowPrototype => "Proposal, 1 of 1",
+        Capability::ShowProposal => "Proposal, 1 of 1",
         Capability::WatchRun => "ACTIVITY",
         Capability::ShowProfile => "CHECKS",
         Capability::ListFragments => "SHARED BY SEVERAL STEPS",

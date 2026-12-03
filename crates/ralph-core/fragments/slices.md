@@ -1,4 +1,4 @@
-You are splitting an approved design into vertical slices. Do not change any code.
+You are splitting a plan into vertical slices. Do not change any code.
 
 {% include "task" %}
 {% include "repo-context" %}
@@ -12,7 +12,7 @@ Each slice will be built, tested and reviewed on its own, as one small pull requ
 - be small enough to review in a few minutes;
 - come before any slice that depends on it.
 
-Use as few slices as the design needs. A small change is one slice.
+Use as few slices as the plan needs. A small change is one slice.
 
 ## What to write
 

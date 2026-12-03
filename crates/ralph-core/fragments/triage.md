@@ -9,7 +9,7 @@ Ralph replayed the repository's user flows against the code before the change an
 
 ## What to do
 
-Sort each difference. It is **intended** when the task, the answers or the approved design call for it, or it follows directly from them. It is a **regression** when nothing asked for it: behaviour a person relied on before the change is gone or different. Read the change with `git diff {{ base }}...HEAD` to see why each difference appears. When you cannot tell, call it a regression; a person reads this report and decides.
+Sort each difference. It is **intended** when the task, the approved proposal or the plan call for it, or it follows directly from them. It is a **regression** when nothing asked for it: behaviour a person relied on before the change is gone or different. Read the change with `git diff {{ base }}...HEAD` to see why each difference appears. When you cannot tell, call it a regression; a person reads this report and decides.
 
 Write the report to `{{ artifact_path }}`, with one line for every difference, in exactly this form:
 

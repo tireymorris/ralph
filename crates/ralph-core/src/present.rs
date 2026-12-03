@@ -33,9 +33,7 @@ impl Entry {
             Event::PhaseStarted { phase, .. } => (Tone::Phase, phase.clone()),
             Event::Output { text } if text.starts_with("skipped:") => (Tone::Quiet, described),
             Event::Output { .. } => (Tone::Plain, described),
-            Event::RunCompleted | Event::Approved { .. } | Event::QuestionsAnswered { .. } | Event::DifferencesAccepted { .. } => {
-                (Tone::Good, described)
-            }
+            Event::RunCompleted | Event::Approved { .. } | Event::DifferencesAccepted { .. } => (Tone::Good, described),
             Event::PullRequestOpened { .. } | Event::DemoUploaded { .. } => (Tone::Good, described),
             Event::CheckFinished { passed, expect, .. } => {
                 let as_expected = *passed == (*expect == Expect::Pass);
@@ -65,7 +63,7 @@ impl Entry {
             }
             Event::DemoRecorded { .. } => (Tone::Bad, first_line()),
             Event::RunFailed { .. } | Event::RunCancelled | Event::CancelRequested => (Tone::Bad, described),
-            Event::QuestionsAsked { .. } | Event::ApprovalRequested { .. } => (Tone::Wait, first_line()),
+            Event::ApprovalRequested { .. } => (Tone::Wait, first_line()),
             Event::RevisionRequested { .. } | Event::RecoveryStarted { .. } | Event::Steered { .. } | Event::FollowUpRequested { .. } => {
                 (Tone::Wait, described)
             }

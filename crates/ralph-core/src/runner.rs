@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::config::RepoConfig;
 use crate::process;
 
-pub const MOCK_DESIGN: &str = "## Outcome\nmock outcome\n\n## Architecture\nmock architecture\n\n## Program design\nmock program design\n\n## Alternatives\nnone\n\n## Risks\nnone\n\n## Test strategy\nmock tests\n\nUser interface: no\n";
+pub const MOCK_PLAN: &str = "## Approach\nmock approach\n\n## Risks\nnone\n\n## Tests\nmock tests\n";
 pub const MOCK_SLICES: &str = "[[slice]]\nname = \"Mock slice\"\noutcome = \"The mock outcome.\"\ntests = [\"a mock behaviour\"]\n";
 pub const RUNNER_ENV: &str = "RALPH_RUNNER";
 const DEFAULT_RUNNER: &str = "claude";
@@ -59,7 +59,6 @@ pub struct MockRunner {
     remove_when: Vec<(String, String)>,
     files: Vec<(String, String)>,
     commit: bool,
-    drawings: Vec<String>,
     turns: BTreeMap<String, Vec<String>>,
     written: Arc<Mutex<BTreeMap<String, usize>>>,
     artifacts: BTreeMap<String, String>,
@@ -102,11 +101,6 @@ impl MockRunner {
         self
     }
 
-    pub fn drawing(mut self, screenshot: impl Into<String>) -> Self {
-        self.drawings.push(screenshot.into());
-        self
-    }
-
     pub fn committing(mut self) -> Self {
         self.commit = true;
         self
@@ -125,7 +119,7 @@ impl MockRunner {
         });
         let in_turn = self.turns.get(name).and_then(|texts| texts.get(turn).or(texts.last()));
         in_turn.or(self.artifacts.get(name)).cloned().unwrap_or_else(|| match name {
-            "design" => MOCK_DESIGN.to_owned(),
+            "plan" => MOCK_PLAN.to_owned(),
             "slices" => MOCK_SLICES.to_owned(),
             "plan-review" => String::new(),
             _ => format!("mock {name}\n"),
@@ -193,11 +187,6 @@ impl Runner for MockRunner {
         }
         if let Some(path) = ctx.artifact.filter(|_| !self.skip_artifacts) {
             let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-            if let Some(dir) = path.parent().filter(|_| name == "prototype").map(|run| run.join("prototype")) {
-                for drawing in &self.drawings {
-                    std::fs::write(dir.join(drawing), "png").map_err(|err| RunnerError::Failed(err.to_string()))?;
-                }
-            }
             std::fs::write(path, self.artifact_text(name)).map_err(|err| RunnerError::Failed(err.to_string()))?;
         }
         if self.commit {
@@ -392,18 +381,7 @@ fn mock_from_env() -> MockRunner {
     let lines = number("RALPH_MOCK_LINES", 3);
     let runner = MockRunner::with_lines((1..=lines).map(|n| format!("mock output {n}")))
         .delay(Duration::from_millis(number("RALPH_MOCK_DELAY_MS", 0)));
-    let runner = if std::env::var("RALPH_MOCK_UI").is_ok() {
-        runner
-            .writing("design", MOCK_DESIGN.replace("User interface: no", "User interface: yes"))
-            .drawing("mock-screen.png")
-    } else {
-        runner
-    };
-    let scripted = [
-        ("RALPH_MOCK_QUESTIONS", "clarify-questions"),
-        ("RALPH_MOCK_SLICES", "slices"),
-        ("RALPH_MOCK_ENVIRONMENT", "environment"),
-    ];
+    let scripted = [("RALPH_MOCK_SLICES", "slices"), ("RALPH_MOCK_ENVIRONMENT", "environment")];
     scripted
         .into_iter()
         .fold(runner.committing(), |runner, (variable, artifact)| match std::env::var(variable) {

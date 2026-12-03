@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::compare::Rule;
 use crate::error::{Error, Result};
-use crate::pipeline::RawPhase;
 use crate::runner::OutputFormat;
 
 #[derive(Debug, Default, Deserialize)]
@@ -18,7 +17,7 @@ pub struct RepoConfig {
     #[serde(default)]
     pub context: ContextConfig,
     #[serde(default)]
-    pub pipeline: Vec<RawPhase>,
+    pub publish: PublishConfig,
     #[serde(default)]
     pub runner: Option<String>,
     #[serde(default)]
@@ -64,6 +63,63 @@ impl EnvConfig {
     }
 }
 
+const DEFAULT_PUBLISH_COMMAND: [&str; 12] = [
+    "gh",
+    "pr",
+    "create",
+    "--draft",
+    "--title",
+    "{title}",
+    "--body-file",
+    "{body_file}",
+    "--head",
+    "{branch}",
+    "--base",
+    "{base}",
+];
+
+fn default_remote() -> String {
+    "origin".to_owned()
+}
+
+fn default_publish_command() -> Vec<String> {
+    DEFAULT_PUBLISH_COMMAND.map(str::to_owned).to_vec()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishConfig {
+    #[serde(default = "default_remote")]
+    pub remote: String,
+    #[serde(default = "default_publish_command")]
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub demo_upload: Option<Vec<String>>,
+}
+
+impl Default for PublishConfig {
+    fn default() -> Self {
+        Self {
+            remote: default_remote(),
+            command: default_publish_command(),
+            demo_upload: None,
+        }
+    }
+}
+
+impl PublishConfig {
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.command.is_empty() {
+            return Some("[publish]: `command` is empty");
+        }
+        let uploads = |upload: &Vec<String>| upload.iter().any(|arg| arg.contains("{file}"));
+        if self.demo_upload.as_ref().is_some_and(|upload| !uploads(upload)) {
+            return Some("[publish]: `demo_upload` must include {file}, where the path of the file to upload goes");
+        }
+        None
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
@@ -81,32 +137,6 @@ pub struct ContextConfig {
 
 pub fn config_dir(repo: &Path) -> PathBuf {
     repo.join(".ralph")
-}
-
-pub fn with_pipeline(config: &str, steps: &[RawPhase]) -> std::result::Result<String, toml::ser::Error> {
-    #[derive(serde::Serialize)]
-    struct Tables<'a> {
-        pipeline: &'a [RawPhase],
-    }
-    let mut kept = Vec::new();
-    let mut inside = false;
-    for line in config.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            inside = trimmed == "[[pipeline]]";
-        }
-        if !inside {
-            kept.push(line);
-        }
-    }
-    let kept = kept.join("\n");
-    let kept = kept.trim_end();
-    if steps.is_empty() {
-        return Ok(if kept.is_empty() { String::new() } else { format!("{kept}\n") });
-    }
-    let tables = toml::to_string(&Tables { pipeline: steps })?;
-    let gap = if kept.is_empty() { "" } else { "\n\n" };
-    Ok(format!("{kept}{gap}{}\n", tables.trim_end()))
 }
 
 pub fn config_path(repo: &Path) -> PathBuf {

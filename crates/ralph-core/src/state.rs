@@ -42,7 +42,6 @@ impl Status {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "for", rename_all = "snake_case")]
 pub enum Waiting {
-    Answers { phase: String, questions: Vec<String> },
     Approval { phase: String, artifact: String, content: String },
 }
 
@@ -67,11 +66,9 @@ impl SliceStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Prototype {
+pub struct Proposal {
     pub branch: String,
     pub notes: String,
-    pub screenshots: Vec<PathBuf>,
-    #[serde(default)]
     pub demos: Vec<Demo>,
 }
 
@@ -132,7 +129,7 @@ pub struct RunState {
     pub branch: Option<String>,
     pub phase: Option<String>,
     pub pull_requests: Vec<String>,
-    pub prototype: Option<Prototype>,
+    pub proposal: Option<Proposal>,
     pub slices: Vec<SliceState>,
     pub flows: Vec<FlowState>,
     pub differences: Vec<Sorted>,
@@ -169,7 +166,7 @@ impl RunState {
                         branch: None,
                         phase: None,
                         pull_requests: Vec::new(),
-                        prototype: None,
+                        proposal: None,
                         slices: Vec::new(),
                         flows: Vec::new(),
                         differences: Vec::new(),
@@ -231,17 +228,10 @@ impl RunState {
                 let accepted = self.differences.iter_mut().filter(|sorted| ids.contains(&sorted.difference.id));
                 accepted.for_each(|sorted| sorted.accepted = true);
             }
-            Event::PrototypeBuilt {
-                branch,
-                notes,
-                screenshots,
-                demos,
-                ..
-            } => {
-                self.prototype = Some(Prototype {
+            Event::ProposalMocked { branch, notes, demos, .. } => {
+                self.proposal = Some(Proposal {
                     branch: branch.clone(),
                     notes: notes.clone(),
-                    screenshots: screenshots.clone(),
                     demos: demos.clone(),
                 });
             }
@@ -304,16 +294,12 @@ impl RunState {
                 self.branch = Some(branch.clone());
                 self.base.clone_from(base);
             }
-            Event::QuestionsAsked { phase, questions } => self.wait(Waiting::Answers {
-                phase: phase.clone(),
-                questions: questions.clone(),
-            }),
             Event::ApprovalRequested { phase, artifact, content } => self.wait(Waiting::Approval {
                 phase: phase.clone(),
                 artifact: artifact.clone(),
                 content: content.clone(),
             }),
-            Event::QuestionsAnswered { .. } | Event::Approved { .. } | Event::RevisionRequested { .. } => self.leave(Status::Running),
+            Event::Approved { .. } | Event::RevisionRequested { .. } => self.leave(Status::Running),
             Event::CancelRequested => self.leave(Status::Cancelling),
             Event::RunCompleted => self.leave(Status::Completed),
             Event::RunCancelled => self.leave(Status::Cancelled),

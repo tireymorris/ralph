@@ -11,7 +11,7 @@ use ralph_core::event::Event;
 use ralph_core::id::RunId;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{SliceStatus, Status, Waiting};
-use ralph_core::testkit::{classic_repo, git};
+use ralph_core::testkit::{git, git_repo};
 
 const WAIT: Duration = Duration::from_secs(15);
 const TWO_SLICES: &str = r#"
@@ -62,7 +62,7 @@ fn timeline(engine: &Engine, run: &RunId) -> Vec<String> {
 
 #[test]
 fn each_slice_is_built_in_turn_on_its_own_branch_stacked_on_the_one_before() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let engine = engine(repo.path(), &runner());
     let run = start(&engine, false);
 
@@ -70,11 +70,11 @@ fn each_slice_is_built_in_turn_on_its_own_branch_stacked_on_the_one_before() {
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     let per_slice = ["tests", "red", "implement", "checks", "review", "recheck"];
-    let mut expected = vec!["clarify", "design", "prototype", "slices", "slice 1 started"];
+    let mut expected = vec!["proposal", "plan", "slice 1 started"];
     expected.extend(per_slice);
     expected.extend(["slice 1 completed", "slice 2 started"]);
     expected.extend(per_slice);
-    expected.extend(["slice 2 completed", "verify", "demo", "publish"]);
+    expected.extend(["slice 2 completed", "result", "publish"]);
     assert_eq!(timeline(&engine, &run), expected);
 
     let (first, second) = (format!("ralph/{run}-1-show-the-total"), format!("ralph/{run}-2-apply-a-discount"));
@@ -87,7 +87,7 @@ fn each_slice_is_built_in_turn_on_its_own_branch_stacked_on_the_one_before() {
 
 #[test]
 fn agents_are_told_which_slice_they_are_on_and_review_only_that_slices_changes() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let runner = runner();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);
@@ -95,7 +95,10 @@ fn agents_are_told_which_slice_they_are_on_and_review_only_that_slices_changes()
 
     let prompts = runner.prompts();
     let implementing: Vec<&String> = prompts.iter().filter(|prompt| prompt.contains("You are implementing")).collect();
-    let reviewing: Vec<&String> = prompts.iter().filter(|prompt| prompt.contains("You are reviewing")).collect();
+    let reviewing: Vec<&String> = prompts
+        .iter()
+        .filter(|prompt| prompt.contains("You are reviewing a change"))
+        .collect();
 
     assert_eq!(implementing.len(), 2);
     assert!(implementing[0].contains("slice 1 of 2") && implementing[0].contains("A shopper sees the cart total."));
@@ -106,7 +109,7 @@ fn agents_are_told_which_slice_they_are_on_and_review_only_that_slices_changes()
 
 #[test]
 fn a_paused_run_waits_between_slices_and_can_send_a_slice_back() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let runner = runner();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, true);
@@ -147,7 +150,7 @@ fn a_paused_run_waits_between_slices_and_can_send_a_slice_back() {
 
 #[test]
 fn a_run_that_fails_shows_which_slice_it_stopped_on() {
-    let repo = classic_repo();
+    let repo = git_repo();
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
     fs::write(repo.path().join(".ralph/config.toml"), "[commands]\ntest = \"false\"\n").unwrap();
     let engine = engine(repo.path(), &runner());
@@ -160,51 +163,8 @@ fn a_run_that_fails_shows_which_slice_it_stopped_on() {
     assert_eq!(statuses, [SliceStatus::Stopped, SliceStatus::Pending]);
 }
 
-#[test]
-fn per_slice_phases_are_validated() {
-    let repo = classic_repo();
-    let phase =
-        |name: &str, kind: &str, extra: &str| format!("[[pipeline]]\nname = \"{name}\"\nkind = \"{kind}\"\nprompt = \"{kind}\"\n{extra}\n");
-    let slices = phase("slices", "slices", "");
-    let build = |name: &str, extra: &str| format!("[[pipeline]]\nname = \"{name}\"\nkind = \"agent\"\nprompt = \"implement\"\n{extra}\n");
-    let error = |config: String| {
-        fs::create_dir_all(repo.path().join(".ralph")).unwrap();
-        fs::write(repo.path().join(".ralph/config.toml"), config).unwrap();
-        Engine::open(repo.path()).pipeline().unwrap_err().to_string()
-    };
-
-    let no_slices = error(build("a", "per_slice = true"));
-    let split = error(format!(
-        "{slices}{}{}{}",
-        build("a", "per_slice = true"),
-        build("b", ""),
-        build("c", "per_slice = true")
-    ));
-    let wrong_kind = error(format!(
-        "{slices}[[pipeline]]\nname = \"more\"\nkind = \"ask\"\nprompt = \"clarify\"\nper_slice = true\n"
-    ));
-
-    assert!(no_slices.contains("needs a plan or slices step before it"), "{no_slices}");
-    assert!(split.contains("must come one after another"), "{split}");
-    assert!(wrong_kind.contains("cannot run once per slice"), "{wrong_kind}");
-}
-
-const STACK_PIPELINE: &str = r#"
-[[pipeline]]
-name = "slices"
-kind = "slices"
-prompt = "slices"
-
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-per_slice = true
-
-[[pipeline]]
-name = "publish"
-kind = "publish"
-prompt = "pr-description"
+const PUBLISHING: &str = r#"
+[publish]
 command = ["sh", "-c", "echo \"$1 into $2: $3\"; echo \"https://example.test/$1\"", "pr", "{branch}", "{base}", "{title}"]
 "#;
 
@@ -217,10 +177,10 @@ fn with_origin(repo: &Path) -> tempfile::TempDir {
 
 #[test]
 fn a_stack_is_published_as_one_draft_per_slice_each_based_on_the_one_before_after_one_approval() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let origin = with_origin(repo.path());
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
-    fs::write(repo.path().join(".ralph/config.toml"), STACK_PIPELINE).unwrap();
+    fs::write(repo.path().join(".ralph/config.toml"), PUBLISHING).unwrap();
     let runner = runner()
         .writing("pull-request-1", "Show the cart total\n\nShoppers see what they owe.\n")
         .writing("pull-request-2", "Apply discount codes\n\nA code lowers the total.\n");
@@ -263,10 +223,10 @@ fn a_stack_is_published_as_one_draft_per_slice_each_based_on_the_one_before_afte
 
 #[test]
 fn sending_the_pull_requests_back_rewrites_every_description_with_the_feedback() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let _origin = with_origin(repo.path());
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
-    fs::write(repo.path().join(".ralph/config.toml"), STACK_PIPELINE).unwrap();
+    fs::write(repo.path().join(".ralph/config.toml"), PUBLISHING).unwrap();
     let runner = runner();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine, false);

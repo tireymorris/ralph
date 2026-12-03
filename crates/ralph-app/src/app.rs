@@ -836,7 +836,7 @@ impl App {
 
     fn recordings(&self) -> &[Demo] {
         let Some(state) = self.selected_state() else { return &[] };
-        match state.prototype.as_ref().filter(|_| self.proposing()) {
+        match state.proposal.as_ref().filter(|_| self.proposing()) {
             Some(proposal) => &proposal.demos,
             None => &state.demos,
         }
@@ -901,7 +901,7 @@ impl App {
     }
 
     pub fn prototype_screenshots(&self) -> &[PathBuf] {
-        let prototype = self.selected_run().and_then(|run| run.state.prototype.as_ref());
+        let prototype = self.selected_run().and_then(|run| run.state.proposal.as_ref());
         prototype.map(|prototype| prototype.screenshots.as_slice()).unwrap_or_default()
     }
 

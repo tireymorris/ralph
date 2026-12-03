@@ -44,12 +44,10 @@ pub enum Event {
         expect: Expect,
         output: String,
     },
-    PrototypeBuilt {
+    ProposalMocked {
         phase: String,
         branch: String,
         notes: String,
-        screenshots: Vec<PathBuf>,
-        #[serde(default)]
         demos: Vec<Demo>,
     },
     SlicesPlanned {
@@ -109,14 +107,6 @@ pub enum Event {
     Output {
         text: String,
     },
-    QuestionsAsked {
-        phase: String,
-        questions: Vec<String>,
-    },
-    QuestionsAnswered {
-        phase: String,
-        answers: Vec<String>,
-    },
     ApprovalRequested {
         phase: String,
         artifact: String,
@@ -175,7 +165,6 @@ pub struct Record {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Control {
     Cancel,
-    Answer { answers: Vec<String> },
     Approve,
     Revise { feedback: String },
     Skip,
@@ -209,12 +198,9 @@ impl Event {
                 let listed: Vec<String> = findings.iter().map(|finding| format!("- {finding}")).collect();
                 format!("review round {round}: {} to address\n{}", findings.len(), listed.join("\n"))
             }
-            Event::PrototypeBuilt { branch, demos, .. } if !demos.is_empty() => {
+            Event::ProposalMocked { branch, demos, .. } => {
                 let noun = if demos.len() == 1 { "recording" } else { "recordings" };
                 format!("proposal mocked on {branch} with {} {noun}", demos.len())
-            }
-            Event::PrototypeBuilt { branch, screenshots, .. } => {
-                format!("prototype built on {branch} with {} screenshots", screenshots.len())
             }
             Event::SlicesPlanned { slices, .. } => format!("planned {} slices:\n{}", slices.len(), slice::describe(slices)),
             Event::SliceStarted { index, name, branch } => format!("slice {index} started: {name} (branch {branch})"),
@@ -273,11 +259,6 @@ impl Event {
                 format!("sending the {command} result back to the agent (attempt {attempt} of {attempts})")
             }
             Event::Output { text } => text.clone(),
-            Event::QuestionsAsked { questions, .. } => {
-                let numbered: Vec<String> = questions.iter().enumerate().map(|(i, q)| format!("{}. {q}", i + 1)).collect();
-                format!("waiting for answers:\n{}", numbered.join("\n"))
-            }
-            Event::QuestionsAnswered { .. } => "answers received".into(),
             Event::ApprovalRequested { artifact, content, .. } => {
                 format!("waiting for approval of the {artifact}:\n{}", content.trim_end())
             }

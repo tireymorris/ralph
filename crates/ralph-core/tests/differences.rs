@@ -15,19 +15,6 @@ use ralph_core::state::{RunState, Status, Waiting};
 use ralph_core::testkit::{git, git_repo};
 
 const WAIT: Duration = Duration::from_secs(10);
-const PIPELINE: &str = r#"
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "verify"
-kind = "verify"
-fix = "fix-flow"
-attempts = 1
-triage = "triage"
-"#;
 const FILES: &str = "[[step]]\nrun = \"ls\"\nsnapshot = \"listing\"\n";
 const INTENDED: &str = "- `files/listing`: intended, the task adds this file\n";
 const REGRESSION: &str = "- `files/listing`: regression, nothing asked for a new file\n";
@@ -36,7 +23,6 @@ const SENT_BACK: &str = "Replaying the user flows showed differences";
 fn repo_with(flows: &[(&str, &str)]) -> tempfile::TempDir {
     let repo = git_repo();
     fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
-    fs::write(repo.path().join(".ralph/config.toml"), PIPELINE).unwrap();
     for (name, text) in flows {
         fs::write(repo.path().join(".ralph/flows").join(format!("{name}.toml")), text).unwrap();
     }
@@ -58,7 +44,11 @@ fn start(engine: &Engine, auto: bool) -> (RunId, RunState) {
     let Outcome::RunStarted { run } = engine.dispatch(command).unwrap() else {
         panic!()
     };
-    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+    let mut state = engine.wait_until_settled(&run, WAIT).unwrap();
+    while matches!(&state.waiting, Some(Waiting::Approval { artifact, .. }) if artifact == "proposal" || artifact == "plan") {
+        engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+        state = engine.wait_until_settled(&run, WAIT).unwrap();
+    }
     (run, state)
 }
 

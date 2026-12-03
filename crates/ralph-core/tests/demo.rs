@@ -10,26 +10,15 @@ use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::event::Event;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{RunState, Status};
-use ralph_core::testkit::{classic_repo, git};
+use ralph_core::testkit::{git, git_repo};
 
 const WAIT: Duration = Duration::from_secs(10);
-const PIPELINE: &str = r#"
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "demo"
-kind = "demo"
-"#;
 const HELLO: &str = "[[step]]\nrun = \"echo hello\"\n";
 const SHOWN: &str = "demo = true\n\n[[step]]\nrun = \"echo always shown\"\n";
 
 fn repo_with(flows: &[(&str, &str)]) -> tempfile::TempDir {
-    let repo = classic_repo();
+    let repo = git_repo();
     fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
-    fs::write(repo.path().join(".ralph/config.toml"), PIPELINE).unwrap();
     for (name, text) in flows {
         fs::write(repo.path().join(".ralph/flows").join(format!("{name}.toml")), text).unwrap();
     }
@@ -98,7 +87,10 @@ fn recording_is_skipped_when_the_run_has_nothing_to_show() {
 
 #[test]
 fn a_flow_that_fails_while_being_recorded_does_not_fail_the_run() {
-    let repo = repo_with(&[("broken", "demo = true\n\n[[step]]\nrun = \"exit 5\"\n")]);
+    let repo = repo_with(&[(
+        "broken",
+        "demo = true\n\n[[step]]\nrun = \"test ! -f seen.txt && touch seen.txt\"\n",
+    )]);
 
     let (state, events) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]));
 
@@ -108,16 +100,4 @@ fn a_flow_that_fails_while_being_recorded_does_not_fail_the_run() {
             .iter()
             .any(|event| event.describe().contains("demo of broken stopped at step 1"))
     );
-}
-
-#[test]
-fn the_default_pipeline_records_the_demo_after_verifying() {
-    let repo = classic_repo();
-    let pipeline = Engine::open(repo.path()).pipeline().unwrap();
-
-    let names: Vec<&str> = pipeline.phases.iter().map(|phase| phase.name.as_str()).collect();
-    let demo = names.iter().position(|name| *name == "demo").unwrap();
-
-    assert_eq!((names[demo - 1], names[demo + 1]), ("verify", "publish"));
-    assert!(pipeline.describe()[demo].contains("Records a demo of the flows this change added or changed"));
 }

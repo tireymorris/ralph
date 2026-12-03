@@ -1,24 +1,19 @@
 ## Task
 
 {{ prompt }}
-{% if artifacts.clarify is defined %}
-## Answers to earlier questions
+{% if artifacts.plan is defined %}
+## The plan
 
-{{ artifacts.clarify }}
+Follow this plan. If you find it is wrong, do what is right and say what you changed and why.
+
+{{ artifacts.plan }}
 {% endif %}
-{%- if artifacts.design is defined %}
-## Approved design
-
-Follow this design. If you find it is wrong, do what is right and say what you changed and why.
-
-{{ artifacts.design }}
-{% endif %}
-{%- if artifacts.prototype is defined and phase != "prototype" and phase != "proposal" %}
+{%- if artifacts.proposal is defined and phase != "proposal" %}
 ## Approved proposal
 
 A quick mock of this change was shown and approved. Build the real thing to look and behave the same, with real data and proper tests. Read the mock's code for reference, but do not merge it or copy it wholesale: it took shortcuts. If the notes name a flow in `.ralph/flows`, it is the acceptance test: the real code must make it pass, and you may change the flow only where the mock's markup had to change.
 
-{{ artifacts.prototype }}
+{{ artifacts.proposal }}
 {% endif %}
 {%- if slice %}
 ## Your slice

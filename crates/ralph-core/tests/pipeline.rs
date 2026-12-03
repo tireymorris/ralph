@@ -60,7 +60,7 @@ fn without_config_a_run_goes_from_a_proposal_to_a_checked_result() {
     let repo = git_repo();
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
 
-    let phases: Vec<String> = engine.pipeline().unwrap().phases.iter().map(|p| p.name.clone()).collect();
+    let phases = ralph_core::pipeline::names();
     let (_, state, events) = run_to_end(&engine, "add a thing");
 
     assert_eq!(
@@ -137,30 +137,12 @@ fn a_passing_gate_lets_the_run_complete_and_records_each_check() {
 }
 
 #[test]
-fn a_failing_gate_fails_the_run_with_the_commands_output_and_stops_the_pipeline() {
+fn a_check_that_keeps_failing_stops_the_run_there_with_the_commands_output() {
     let repo = git_repo();
     write(
         repo.path(),
         ".ralph/config.toml",
-        r#"
-[commands]
-lint = "echo 'unused variable x' && exit 3"
-
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "checks"
-kind = "gate"
-commands = ["lint"]
-
-[[pipeline]]
-name = "polish"
-kind = "agent"
-prompt = "implement"
-"#,
+        "[commands]\nlint = \"echo 'unused variable x' && exit 3\"\n",
     );
     let runner = MockRunner::with_lines(["x"]);
 
@@ -175,71 +157,35 @@ prompt = "implement"
             .any(|e| matches!(e, Event::CheckFinished { passed: false, output, .. } if output.contains("unused variable x"))),
         "{events:?}"
     );
-    assert_eq!(phases_started(&events), ["implement", "checks"]);
-    assert_eq!(runner.prompts().len(), 1);
+    assert_eq!(phases_started(&events).last(), Some(&"checks"));
 }
 
 #[test]
-fn a_custom_pipeline_runs_its_phases_in_order_with_their_own_fragments() {
-    let repo = git_repo();
-    write(repo.path(), ".ralph/fragments/plan.md", "PLAN {{ prompt }}");
-    write(repo.path(), ".ralph/fragments/build.md", "BUILD {{ prompt }}");
-    write(
-        repo.path(),
-        ".ralph/config.toml",
-        "[[pipeline]]\nname = \"plan\"\nkind = \"agent\"\nprompt = \"plan\"\n\n[[pipeline]]\nname = \"build\"\nkind = \"agent\"\nprompt = \"build\"\n",
-    );
-    let runner = MockRunner::with_lines(["x"]);
-
-    let (_, state, events) = run_to_end(&engine(repo.path(), &runner), "it");
-
-    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
-    assert_eq!(phases_started(&events), ["plan", "build"]);
-    assert_eq!(runner.prompts(), ["PLAN it", "BUILD it"]);
-}
-
-#[test]
-fn a_broken_pipeline_is_rejected_before_any_run_is_created() {
-    let cases = [
-        (
-            "[[pipeline]]\nname = \"a\"\nkind = \"agent\"\nprompt = \"no-such-fragment\"\n",
-            "no-such-fragment",
-        ),
-        ("[[pipeline]]\nname = \"a\"\nkind = \"gate\"\ncommands = [\"deploy\"]\n", "deploy"),
-        (
-            "[[pipeline]]\nname = \"a\"\nkind = \"agent\"\nprompt = \"implement\"\n\n[[pipeline]]\nname = \"a\"\nkind = \"agent\"\nprompt = \"implement\"\n",
-            "more than once",
-        ),
-        ("[[pipeline]]\nname = \"a\"\nkind = \"teleport\"\n", "teleport"),
-        ("[[pipeline]]\nname = \"a\"\nkind = \"agent\"\n", "prompt"),
-    ];
-    for (config, expected) in cases {
-        let repo = git_repo();
-        write(repo.path(), ".ralph/config.toml", config);
-        let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
-
-        let err = engine
-            .dispatch(Command::StartRun {
-                prompt: "x".into(),
-                auto: true,
-                pause: false,
-            })
-            .unwrap_err();
-
-        assert!(matches!(err, Error::Config { .. }), "{err}");
-        assert!(err.to_string().contains(expected), "expected {expected:?} in {err}");
-        assert!(engine.runs().unwrap().is_empty());
-    }
-}
-
-#[test]
-fn a_gate_skips_commands_the_repo_does_not_have_only_when_told_to() {
+fn steps_written_in_the_config_are_rejected_before_any_run_is_created() {
     let repo = git_repo();
     write(
         repo.path(),
         ".ralph/config.toml",
-        "[[pipeline]]\nname = \"checks\"\nkind = \"gate\"\ncommands = [\"lint\"]\nskip_missing = true\n",
+        "[[pipeline]]\nname = \"a\"\nkind = \"agent\"\nprompt = \"implement\"\n",
     );
+    let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
+
+    let err = engine
+        .dispatch(Command::StartRun {
+            prompt: "x".into(),
+            auto: true,
+            pause: false,
+        })
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Config { .. }), "{err}");
+    assert!(err.to_string().contains("pipeline"), "{err}");
+    assert!(engine.runs().unwrap().is_empty());
+}
+
+#[test]
+fn checks_the_repository_does_not_have_are_skipped() {
+    let repo = git_repo();
 
     let (_, state, events) = run_to_end(&engine(repo.path(), &MockRunner::with_lines(["x"])), "x");
 
@@ -250,11 +196,7 @@ fn a_gate_skips_commands_the_repo_does_not_have_only_when_told_to() {
 #[test]
 fn cancelling_during_a_gate_stops_the_running_check() {
     let repo = git_repo();
-    write(
-        repo.path(),
-        ".ralph/config.toml",
-        "[commands]\ntest = \"sleep 30\"\n\n[[pipeline]]\nname = \"checks\"\nkind = \"gate\"\ncommands = [\"test\"]\n",
-    );
+    write(repo.path(), ".ralph/config.toml", "[commands]\ntest = \"sleep 30\"\n");
     let engine = engine(repo.path(), &MockRunner::with_lines(["x"]));
     let Outcome::RunStarted { run } = engine
         .dispatch(Command::StartRun {

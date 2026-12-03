@@ -15,7 +15,7 @@ Write the tour to `{{ artifact_path }}`. Each stop has exactly this form:
 
 ```
 ## <a short heading saying what this stop shows>
-<one to three sentences: what changed here and why, tied to the task and the design, and anything the reviewer should look at closely>
+<one to three sentences: what changed here and why, tied to the task and the plan, and anything the reviewer should look at closely>
 Hunks: H1, H4
 ```
 

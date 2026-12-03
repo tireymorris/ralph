@@ -64,6 +64,14 @@ pub fn commit_only(dir: &Path, paths: &[&str], message: &str) -> Result<()> {
     git(dir, &commit).map(drop)
 }
 
+pub fn commit_everything(dir: &Path, message: &str) -> Result<()> {
+    git(dir, &["add", "--all"])?;
+    if git(dir, &["diff", "--cached", "--quiet"]).is_ok() {
+        return Ok(());
+    }
+    git(dir, &["commit", "--quiet", "-m", message]).map(drop)
+}
+
 pub fn push(dir: &Path, remote: &str, branch: &str) -> Result<()> {
     git(dir, &["push", "--quiet", "--set-upstream", remote, branch]).map(drop)
 }

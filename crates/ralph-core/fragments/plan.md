@@ -25,10 +25,10 @@ What the tests will prove and at which level, using the repository's own test to
 The plan below was sent back. Rewrite it in `{{ artifact_path }}`.
 
 Feedback: {{ feedback }}
-{% if artifacts.design is defined %}
+{% if artifacts.plan is defined %}
 
 Previous plan:
 
-{{ artifacts.design }}
+{{ artifacts.plan }}
 {% endif %}
 {%- endif %}

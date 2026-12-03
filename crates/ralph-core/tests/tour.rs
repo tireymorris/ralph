@@ -14,19 +14,6 @@ use ralph_core::testkit::{git, git_repo};
 use ralph_core::tour;
 
 const WAIT: Duration = Duration::from_secs(10);
-const PIPELINE: &str = r#"
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "verify"
-kind = "verify"
-fix = "fix-flow"
-triage = "triage"
-tour = "tour"
-"#;
 const FILES: &str = "[[step]]\nrun = \"ls\"\nsnapshot = \"listing\"\n";
 const INTENDED: &str = "- `files/listing`: intended, the task adds this file\n";
 const DIFF: &str = "diff --git a/store.js b/store.js
@@ -48,7 +35,6 @@ Binary files /dev/null and b/logo.png differ
 fn repo_with(flows: &[(&str, &str)]) -> tempfile::TempDir {
     let repo = git_repo();
     fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
-    fs::write(repo.path().join(".ralph/config.toml"), PIPELINE).unwrap();
     for (name, text) in flows {
         fs::write(repo.path().join(".ralph/flows").join(format!("{name}.toml")), text).unwrap();
     }
@@ -67,7 +53,11 @@ fn start(repo: &Path, runner: &MockRunner) -> (Engine, RunId, RunState) {
     let Outcome::RunStarted { run } = engine.dispatch(command).unwrap() else {
         panic!()
     };
-    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+    let mut state = engine.wait_until_settled(&run, WAIT).unwrap();
+    while matches!(&state.waiting, Some(Waiting::Approval { artifact, .. }) if artifact == "proposal" || artifact == "plan") {
+        engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+        state = engine.wait_until_settled(&run, WAIT).unwrap();
+    }
     (engine, run, state)
 }
 
@@ -159,7 +149,7 @@ fn the_change_waits_for_approval_as_a_tour_of_its_code_and_what_changed_on_scree
 
 #[test]
 fn a_tour_that_leaves_code_out_is_sent_back_and_then_shown_with_the_rest_added() {
-    let repo = repo_with(&[]);
+    let repo = git_repo();
     let runner = adding_notes().writing("tour", "## Nothing to see\nAll fine.\n");
 
     let (_engine, _run, state) = start(repo.path(), &runner);

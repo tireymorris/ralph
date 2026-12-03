@@ -8,29 +8,16 @@ use std::time::Duration;
 use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::event::Event;
-use ralph_core::pipeline::PhaseKind;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{RunState, Status};
-use ralph_core::testkit::{classic_repo, git};
+use ralph_core::testkit::{git, git_repo};
 
 const WAIT: Duration = Duration::from_secs(10);
-const PIPELINE: &str = r#"
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "verify"
-kind = "verify"
-fix = "fix-flow"
-attempts = 2
-"#;
 const GREETING: &str = "[[step]]\nrun = \"cat greeting.txt\"\nsnapshot = \"greeting\"\n";
 const FIXED: &str = "[[step]]\nrun = \"test -f fixed.txt || { echo 'not fixed yet'; exit 1; }\"\n";
 
 fn repo_with(config: &str, flows: &[(&str, &str)]) -> tempfile::TempDir {
-    let repo = classic_repo();
+    let repo = git_repo();
     fs::create_dir_all(repo.path().join(".ralph/flows")).unwrap();
     fs::write(repo.path().join(".ralph/config.toml"), config).unwrap();
     for (name, text) in flows {
@@ -76,7 +63,7 @@ fn noted(events: &[Event], needle: &str) -> bool {
 
 #[test]
 fn the_repositorys_flows_are_replayed_against_the_change() {
-    let repo = repo_with(PIPELINE, &[("greeting", GREETING)]);
+    let repo = repo_with("", &[("greeting", GREETING)]);
     fs::write(repo.path().join("greeting.txt"), "touched\n").unwrap();
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-q", "-m", "add a greeting"]);
@@ -92,7 +79,7 @@ fn the_repositorys_flows_are_replayed_against_the_change() {
 
 #[test]
 fn a_failing_flow_step_goes_back_to_the_agent_until_the_flow_passes() {
-    let repo = repo_with(PIPELINE, &[("fixed", FIXED)]);
+    let repo = repo_with("", &[("fixed", FIXED)]);
     let runner = MockRunner::with_lines(["x"]).touching_when("A user flow failed", "fixed.txt");
 
     let (state, events) = run_to_end(repo.path(), &runner);
@@ -109,7 +96,7 @@ fn a_failing_flow_step_goes_back_to_the_agent_until_the_flow_passes() {
 
 #[test]
 fn a_flow_that_keeps_failing_fails_the_run_and_names_the_step() {
-    let repo = repo_with(PIPELINE, &[("greeting", GREETING)]);
+    let repo = repo_with("", &[("greeting", GREETING)]);
 
     let (state, events) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]));
 
@@ -119,7 +106,7 @@ fn a_flow_that_keeps_failing_fails_the_run_and_names_the_step() {
         error.contains("flow greeting failed at step 1") && error.contains("No such file"),
         "{error}"
     );
-    assert_eq!(replays(&events).len(), 3);
+    assert_eq!(replays(&events).len(), 4);
 }
 
 #[test]
@@ -127,7 +114,7 @@ fn the_environment_is_started_for_the_flows_and_stopped_afterwards() {
     let flags = tempfile::tempdir().unwrap();
     let flag = |name: &str| flags.path().join(name).display().to_string();
     let config = format!(
-        "{PIPELINE}\n[env]\nup = \"touch {}\"\ndown = \"touch {}\"\nurl = \"http://localhost:{{port}}\"\n",
+        "[env]\nup = \"touch {}\"\ndown = \"touch {}\"\nurl = \"http://localhost:{{port}}\"\n",
         flag("up"),
         flag("down")
     );
@@ -148,7 +135,7 @@ fn the_environment_is_started_for_the_flows_and_stopped_afterwards() {
 #[test]
 fn verifying_is_skipped_when_the_repository_has_no_flows() {
     let flags = tempfile::tempdir().unwrap();
-    let config = format!("{PIPELINE}\n[env]\nup = \"touch {}\"\n", flags.path().join("up").display());
+    let config = format!("[env]\nup = \"touch {}\"\n", flags.path().join("up").display());
     let repo = repo_with(&config, &[]);
 
     let (state, events) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]));
@@ -160,8 +147,8 @@ fn verifying_is_skipped_when_the_repository_has_no_flows() {
 
 #[test]
 fn an_environment_that_does_not_start_fails_the_run() {
-    let config = format!("{PIPELINE}\n[env]\nup = \"echo 'database is down'; exit 1\"\n");
-    let repo = repo_with(&config, &[("greeting", GREETING)]);
+    let config = "[env]\nup = \"echo 'database is down'; exit 1\"\n";
+    let repo = repo_with(config, &[("greeting", GREETING)]);
 
     let (state, _) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]));
 
@@ -171,8 +158,8 @@ fn an_environment_that_does_not_start_fails_the_run() {
 
 #[test]
 fn the_implementing_agent_is_taught_to_write_flows_only_where_the_repository_uses_them() {
-    let with_flows = repo_with(PIPELINE, &[("greeting", GREETING)]);
-    let without = classic_repo();
+    let with_flows = repo_with("", &[("greeting", GREETING)]);
+    let without = git_repo();
     let (teaching, plain) = (
         MockRunner::with_lines(["x"]).touching("greeting.txt"),
         MockRunner::with_lines(["x"]),
@@ -189,34 +176,5 @@ fn the_implementing_agent_is_taught_to_write_flows_only_where_the_repository_use
             .unwrap()
     };
     assert!(implementing(&teaching).contains(".ralph/flows/<name>.toml"));
-    assert!(!implementing(&plain).contains(".ralph/flows"));
-}
-
-#[test]
-fn the_default_pipeline_verifies_before_publishing() {
-    let repo = classic_repo();
-    let engine = Engine::open(repo.path());
-    let pipeline = engine.pipeline().unwrap();
-
-    let names: Vec<&str> = pipeline.phases.iter().map(|phase| phase.name.as_str()).collect();
-    let verify = names.iter().position(|name| *name == "verify").unwrap();
-
-    assert_eq!(names[verify + 1], "demo");
-    assert!(matches!(&pipeline.phases[verify].kind, PhaseKind::Verify(verify) if verify.fix.as_deref() == Some("fix-flow")));
-    assert!(pipeline.describe()[verify].contains("replays every flow, with the change and without it"));
-}
-
-#[test]
-fn a_verify_phase_must_name_a_fix_fragment_that_exists() {
-    let repo = classic_repo();
-    fs::create_dir_all(repo.path().join(".ralph")).unwrap();
-    fs::write(
-        repo.path().join(".ralph/config.toml"),
-        "[[pipeline]]\nname = \"verify\"\nkind = \"verify\"\nfix = \"nope\"\n",
-    )
-    .unwrap();
-
-    let error = Engine::open(repo.path()).pipeline().unwrap_err().to_string();
-
-    assert!(error.contains("there is no fragment named \"nope\""), "{error}");
+    assert!(!implementing(&plain).contains(".ralph/flows/<name>.toml"));
 }

@@ -16,34 +16,11 @@ use ralph_core::testkit::{git, git_repo};
 const WAIT: Duration = Duration::from_secs(10);
 const FINDING: &str = "- cart.py:3: the total is computed twice; compute it once\n";
 
-const REVIEW: &str = r#"
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "review"
-kind = "review"
-prompt = "review"
-fix = "address-review"
-rounds = 2
-"#;
-
 fn publish_config(command: &str) -> String {
     format!(
-        r#"
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "publish"
-kind = "publish"
-prompt = "pr-description"
+        "[publish]
 command = {command}
-"#
+"
     )
 }
 
@@ -92,7 +69,6 @@ fn with_origin(repo: &Path) -> tempfile::TempDir {
 #[test]
 fn review_findings_are_addressed_and_the_change_is_reviewed_again() {
     let repo = git_repo();
-    configure(repo.path(), REVIEW);
     let runner = MockRunner::with_lines(["x"]).writing_in_turn("review-findings", [FINDING, ""]);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);
@@ -102,14 +78,13 @@ fn review_findings_are_addressed_and_the_change_is_reviewed_again() {
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert_eq!(findings_per_round(&events(&engine, &run)), [1, 0]);
     let prompts = runner.prompts();
-    assert_eq!(prompts.len(), 4, "implement, review, address, review");
-    assert!(prompts[2].contains("the total is computed twice"), "{}", prompts[2]);
+    let asked = |opening: &str| prompts.iter().filter(|prompt| prompt.contains(opening)).count();
+    assert_eq!((asked("You are reviewing a change"), asked("the total is computed twice")), (2, 1));
 }
 
 #[test]
 fn review_stops_after_its_rounds_even_with_findings_left() {
     let repo = git_repo();
-    configure(repo.path(), REVIEW);
     let runner = MockRunner::with_lines(["x"]).writing("review-findings", FINDING);
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);
@@ -118,7 +93,15 @@ fn review_stops_after_its_rounds_even_with_findings_left() {
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert_eq!(findings_per_round(&events(&engine, &run)), [1, 1]);
-    assert_eq!(runner.prompts().len(), 5, "implement, then two rounds of review and address");
+    let addressed = runner
+        .prompts()
+        .iter()
+        .filter(|prompt| prompt.contains("the total is computed twice"))
+        .count();
+    assert_eq!(
+        addressed, 2,
+        "each round's findings are addressed, and the last fixes are not reviewed again"
+    );
 }
 
 #[test]
@@ -134,10 +117,10 @@ fn nothing_is_pushed_until_the_pull_request_is_approved() {
     let runner = MockRunner::with_lines(["x"])
         .touching("thing.txt")
         .committing()
-        .writing("pull-request", "Add a thing\n\nAdds the thing callers asked for.\n");
+        .writing("pull-request-1", "Add a thing\n\nAdds the thing callers asked for.\n");
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);
-    let branch = format!("ralph/{run}");
+    let branch = format!("ralph/{run}-1-mock-slice");
 
     let state = engine.wait_until_settled(&run, WAIT).unwrap();
     assert!(
@@ -172,7 +155,7 @@ fn declining_to_publish_finishes_the_run_with_nothing_pushed() {
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert!(state.pull_requests.is_empty());
-    assert_eq!(git(origin.path(), &["branch", "--list", &format!("ralph/{run}")]), "");
+    assert_eq!(git(origin.path(), &["branch", "--list"]), "");
 }
 
 #[test]
@@ -213,15 +196,11 @@ fn a_failing_pull_request_command_fails_the_run_with_its_output() {
 }
 
 #[test]
-fn review_and_publish_phases_are_validated() {
+fn a_publish_command_cannot_be_empty() {
     let repo = git_repo();
-    let error = |phase: &str| {
-        configure(repo.path(), &format!("[[pipeline]]\nname = \"p\"\n{phase}\n"));
-        Engine::open(repo.path()).pipeline().unwrap_err().to_string()
-    };
+    configure(repo.path(), &publish_config("[]"));
 
-    assert!(error("kind = \"review\"\nprompt = \"review\"").contains("a review phase needs `fix`"));
-    assert!(error("kind = \"review\"\nprompt = \"review\"\nfix = \"nope\"").contains("no fragment named \"nope\""));
-    assert!(error("kind = \"publish\"").contains("a publish phase needs `prompt`"));
-    assert!(error("kind = \"publish\"\nprompt = \"pr-description\"\ncommand = []").contains("`command` is empty"));
+    let error = Engine::open(repo.path()).profile().unwrap_err().to_string();
+
+    assert!(error.contains("`command` is empty"), "{error}");
 }

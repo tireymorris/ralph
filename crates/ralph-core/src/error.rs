@@ -16,8 +16,6 @@ pub enum Error {
     RunNotFinished { run: RunId },
     #[error("run {run} is not waiting for {what}")]
     NotWaiting { run: RunId, what: &'static str },
-    #[error("the run asked {expected} questions but got {given} answers; give one answer per question, in order")]
-    AnswerCount { expected: usize, given: usize },
     #[error("say what should change")]
     EmptyFeedback,
     #[error("run {run} did not respond; its worker may have stopped")]

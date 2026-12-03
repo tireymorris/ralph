@@ -20,19 +20,7 @@ const WAIT: Duration = Duration::from_secs(30);
 fn config(out: &Path, extra: &str) -> String {
     format!(
         r#"
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-
-[[pipeline]]
-name = "demo"
-kind = "demo"
-
-[[pipeline]]
-name = "publish"
-kind = "publish"
-prompt = "pr-description"
+[publish]
 command = ["sh", "-c", "cat {{body_file}} > {body}; echo https://example.test/pull/1"]
 {extra}
 "#,
@@ -56,7 +44,7 @@ fn repo_with(config: &str, flow: &str) -> (tempfile::TempDir, tempfile::TempDir)
 fn start(repo: &Path) -> (Engine, RunId, RunState) {
     let runner = MockRunner::with_lines(["x"])
         .committing()
-        .writing("pull-request", "Add a thing\n\nIt adds a thing.\n");
+        .writing("pull-request-1", "Add a thing\n\nIt adds a thing.\n");
     let engine = Engine::with_spawner(repo, Box::new(ThreadSpawner::new(Arc::new(runner))));
     let command = Command::StartRun {
         prompt: "add a thing".into(),
@@ -160,7 +148,7 @@ fn an_upload_command_must_say_where_the_file_goes() {
     let out = tempfile::tempdir().unwrap();
     let (repo, _origin) = repo_with(&config(out.path(), "demo_upload = [\"uploader\"]\n"), "[[step]]\nrun = \"true\"\n");
 
-    let error = Engine::open(repo.path()).pipeline().unwrap_err().to_string();
+    let error = Engine::open(repo.path()).profile().unwrap_err().to_string();
 
     assert!(error.contains("`demo_upload` must include {file}"), "{error}");
 }

@@ -12,7 +12,7 @@ use ralph_core::event::Event;
 use ralph_core::id::RunId;
 use ralph_core::runner::MockRunner;
 use ralph_core::state::{SliceStatus, Status};
-use ralph_core::testkit::{classic_repo, git};
+use ralph_core::testkit::{git, git_repo};
 
 const WAIT: Duration = Duration::from_secs(20);
 const FEEDBACK: &str = "Round the total to two decimals";
@@ -29,25 +29,7 @@ outcome = "A shopper with a code pays less."
 tests = ["a valid code reduces the total"]
 "#;
 
-const STACK_PIPELINE: &str = r#"
-[[pipeline]]
-name = "slices"
-kind = "slices"
-prompt = "slices"
-
-[[pipeline]]
-name = "implement"
-kind = "agent"
-prompt = "implement"
-per_slice = true
-
-[[pipeline]]
-name = "publish"
-kind = "publish"
-prompt = "pr-description"
-approve = false
-command = ["echo", "https://example.test/{branch}"]
-"#;
+const PUBLISHING: &str = "[publish]\ncommand = [\"echo\", \"https://example.test/{branch}\"]\n";
 
 fn runner() -> MockRunner {
     MockRunner::with_lines(["x"]).writing("slices", TWO_SLICES).committing()
@@ -95,7 +77,7 @@ fn timeline(engine: &Engine, run: &RunId) -> Vec<String> {
 
 #[test]
 fn feedback_on_a_completed_run_is_built_as_one_more_slice_on_top_of_the_stack() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let runner = runner();
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);
@@ -108,7 +90,7 @@ fn feedback_on_a_completed_run_is_built_as_one_more_slice_on_top_of_the_stack() 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     let mut expected = vec!["slice 3 started"];
     expected.extend(PER_SLICE);
-    expected.extend(["slice 3 completed", "verify", "demo", "publish"]);
+    expected.extend(["slice 3 completed", "result", "publish"]);
     assert_eq!(timeline(&engine, &run), expected);
 
     assert_eq!(state.slices.len(), 3);
@@ -131,19 +113,24 @@ fn feedback_on_a_completed_run_is_built_as_one_more_slice_on_top_of_the_stack() 
 
 #[test]
 fn a_follow_up_opens_a_pull_request_only_for_the_new_slice() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let origin = tempfile::tempdir().unwrap();
     git(origin.path(), &["init", "-q", "--bare"]);
     git(repo.path(), &["remote", "add", "origin", origin.path().to_str().unwrap()]);
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
-    fs::write(repo.path().join(".ralph/config.toml"), STACK_PIPELINE).unwrap();
+    fs::write(repo.path().join(".ralph/config.toml"), PUBLISHING).unwrap();
     let engine = engine(repo.path(), &runner());
     let run = start(&engine);
-    let first = engine.wait_until_finished(&run, WAIT).unwrap();
+    let publish = |engine: &Engine| {
+        engine.wait_until_settled(&run, WAIT).unwrap();
+        engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+        engine.wait_until_finished(&run, WAIT).unwrap()
+    };
+    let first = publish(&engine);
     assert_eq!(first.pull_requests.len(), 2, "{:?}", first.error);
 
     follow_up(&engine, &run, FEEDBACK).unwrap();
-    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+    let state = publish(&engine);
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     let third = format!("https://example.test/ralph/{run}-3-round-the-total-to-two-decimals");
@@ -153,7 +140,7 @@ fn a_follow_up_opens_a_pull_request_only_for_the_new_slice() {
 
 #[test]
 fn feedback_on_a_failed_run_continues_from_where_it_stopped() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let runner = runner().failing_when("slice 2 of 2", "keep it small");
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);
@@ -167,7 +154,7 @@ fn feedback_on_a_failed_run_continues_from_where_it_stopped() {
     assert_eq!(state.error, None);
     let mut expected = vec!["slice 2 started"];
     expected.extend(PER_SLICE);
-    expected.extend(["slice 2 completed", "verify", "demo", "publish"]);
+    expected.extend(["slice 2 completed", "result", "publish"]);
     assert_eq!(timeline(&engine, &run), expected);
     assert_eq!(state.slices.len(), 2);
     assert!(state.slices.iter().all(|slice| slice.status == SliceStatus::Built));
@@ -175,7 +162,7 @@ fn feedback_on_a_failed_run_continues_from_where_it_stopped() {
 
 #[test]
 fn a_cancelled_run_can_be_continued_with_feedback() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 2000))
         .delay(Duration::from_millis(5))
         .finishing_when("go faster");
@@ -192,7 +179,7 @@ fn a_cancelled_run_can_be_continued_with_feedback() {
 
 #[test]
 fn only_a_finished_run_takes_a_follow_up_and_it_needs_words() {
-    let repo = classic_repo();
+    let repo = git_repo();
     let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 2000)).delay(Duration::from_millis(5));
     let engine = engine(repo.path(), &runner);
     let run = start(&engine);

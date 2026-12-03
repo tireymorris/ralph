@@ -7,7 +7,7 @@ You are reviewing a change that another engineer made for the task below. Do not
 
 Read the whole change with `git diff {{ base }}...HEAD`, and read the code around it. Look for:
 
-- behaviour that is wrong, or missing compared with the task and the design;
+- behaviour that is wrong, or missing compared with the task and the plan;
 - behaviour that has no test, and tests that assert internal structure instead of behaviour;
 - code that breaks this repository's conventions;
 - code that is more complicated than it needs to be: duplication, dead code, a helper used once, a comment that repeats the code, a change the task did not need;
