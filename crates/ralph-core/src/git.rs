@@ -7,7 +7,13 @@ use crate::error::{Error, Result};
 
 const STATE_EXCLUDE: &str = ".ralph/";
 
+const WITHOUT_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    run(dir, &WITHOUT_HOOKS, args)
+}
+
+fn run(dir: &Path, options: &[&str], args: &[&str]) -> Result<String> {
     let failed = |message: String| Error::Git {
         command: format!("git {}", args.join(" ")),
         message,
@@ -15,6 +21,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(options)
         .args(args)
         .output()
         .map_err(|err| failed(err.to_string()))?;
@@ -64,7 +71,7 @@ pub fn commit_everything(dir: &Path, message: &str) -> Result<()> {
 }
 
 pub fn push(dir: &Path, remote: &str, branch: &str) -> Result<()> {
-    git(dir, &["push", "--quiet", "--set-upstream", remote, branch]).map(drop)
+    run(dir, &[], &["push", "--quiet", "--set-upstream", remote, branch]).map(drop)
 }
 
 pub fn switch_to_new_branch(dir: &Path, branch: &str) -> Result<()> {

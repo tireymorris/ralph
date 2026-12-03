@@ -102,3 +102,19 @@ fn starting_in_a_repository_without_commits_is_rejected() {
 
     assert!(matches!(err, Error::NoCommits { .. }), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_repository_whose_checkout_hook_fails_still_gets_its_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = git_repo();
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let engine = engine(repo.path(), MockRunner::with_lines(["x"]).touching("made-by-runner.txt"));
+
+    let (_, state) = run_to_end(&engine, "add a thing");
+
+    assert_eq!(state.status, Status::Completed);
+}
