@@ -39,7 +39,7 @@ Run `ralph`. It opens the repository you start it in, or the last one you used; 
 
 **Steps** is everything a change goes through, in order. Each step is an agent with written instructions or a check Ralph runs itself. Pick one to rename it, edit its instructions, choose whether it waits for your approval or repeats for each slice; add agents and checks, remove and reorder steps, and **Save**. Ralph refuses an order that cannot run and says why. **Use the standard steps** puts everything back.
 
-Prototypes and demos show inside the app: screenshots large with a filmstrip and Back / Play / Next, and the demo's transcript underneath.
+Prototypes and demos show inside the app: screenshots large with a filmstrip and Back / Play / Next, and the demo's transcript beside them. Play on a demo plays its recording. The tour shows one stop at a time, with the list of stops beside it.
 
 ## How a run works
 
@@ -54,7 +54,7 @@ Each run is a detached process with its own git worktree and branch (`ralph/<id>
 | `tests` → `red` | Per slice: tests are written first and must fail. |
 | `implement` → `checks` | Per slice: the change is made; the repo's format, lint and test commands must pass. |
 | `review` → `recheck` | Per slice: an agent reviews the diff, another addresses it, checks run again. |
-| `verify` | The app is started and every flow in `.ralph/flows` is replayed before and after the change. You accept what differs or send it back. |
+| `verify` | The app is started and every flow in `.ralph/flows` is replayed before and after the change. Then you get a **tour** of the change: its code, stop by stop in the order that explains it, each stop with the real diff, ending with what changed on screen. Approve it or send it back. |
 | `demo` | New, changed and `demo = true` flows are recorded: screenshots, a video (with `ffmpeg`), a transcript. |
 | `publish` | You approve the titles and descriptions; Ralph pushes each slice branch and opens one stacked draft pull request per slice. |
 

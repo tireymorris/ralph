@@ -25,6 +25,7 @@ use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
 use crate::state::{Demo, SliceStatus};
 use crate::store::{self, RunStore};
+use crate::tour;
 use crate::video;
 use crate::workspace::{Setup, Workspace};
 
@@ -40,6 +41,8 @@ const DEMO: &str = "demo";
 const FLOWS_PATH: &str = ".ralph/flows";
 const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
+const TOUR: &str = "tour";
+const CHANGES: &str = "changes";
 const ACCEPTED_FILE: &str = "accepted.json";
 const SLUG_CHARS: usize = 40;
 const SETUP: &str = "setup";
@@ -1209,7 +1212,8 @@ impl Worker<'_> {
         artifacts: &mut Artifacts,
     ) -> std::result::Result<(), Stop> {
         if flow::load_all(brief.workdir)?.is_empty() {
-            return self.note("skipped: there are no flows in .ralph/flows");
+            self.note("skipped: there are no flows in .ralph/flows")?;
+            return self.tour_alone(brief, verify, checks, artifacts);
         }
         let base_dir = self.store.artifact_path(self.id, BASE);
         let verified = self.verify_change(brief, verify, checks, &base_dir, artifacts);
@@ -1274,11 +1278,21 @@ impl Worker<'_> {
                 phase: phase.to_owned(),
                 differences: found,
             })?;
-            if new.is_empty() {
+            let reviewing = checks.wait && verify.approve;
+            let toured = if reviewing { self.tour(brief, verify, artifacts)? } else { None };
+            if new.is_empty() && toured.is_none() {
                 return Ok(());
             }
             let report = compare::report(&sorted);
+            let (artifact, content) = match &toured {
+                Some(toured) if new.is_empty() => (TOUR, toured.render(tour::NOTHING_DIFFERS)),
+                Some(toured) => (TOUR, toured.render(&report)),
+                None => (DIFFERENCES, report.clone()),
+            };
             let accept = |accepted: &mut Accepted| -> std::result::Result<(), Stop> {
+                if new.is_empty() {
+                    return Ok(());
+                }
                 accepted.accept(&new);
                 accepted.save(&accepted_path)?;
                 Ok(self.emit(Event::DifferencesAccepted {
@@ -1286,26 +1300,14 @@ impl Worker<'_> {
                     ids: new.iter().map(|difference| difference.id.clone()).collect(),
                 })?)
             };
-            let feedback = if checks.wait && verify.approve {
-                let mark = self.store.controls(self.id)?.len();
-                self.emit(Event::ApprovalRequested {
-                    phase: phase.to_owned(),
-                    artifact: DIFFERENCES.to_owned(),
-                    content: report,
-                })?;
-                let Control::Revise { feedback } =
-                    self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))?
-                else {
+            let feedback = if reviewing {
+                let Some(feedback) = self.ask(phase, artifact, content)? else {
                     accept(&mut accepted)?;
                     return Ok(self.emit(Event::Approved {
                         phase: phase.to_owned(),
-                        artifact: DIFFERENCES.to_owned(),
+                        artifact: artifact.to_owned(),
                     })?);
                 };
-                self.emit(Event::RevisionRequested {
-                    phase: phase.to_owned(),
-                    feedback: feedback.clone(),
-                })?;
                 Some(feedback)
             } else {
                 let doubtful: Vec<String> = sorted
@@ -1327,12 +1329,97 @@ impl Worker<'_> {
             };
             let Some(fix) = verify.fix.as_ref() else {
                 return Err(Stop::Failed(format!(
-                    "{phase}: the differences were sent back, but this phase has no `fix` fragment to send them to"
+                    "{phase}: the change was sent back, but this step has no `fix` instructions to send it to"
                 )));
             };
             let context = brief.context(artifacts, None, feedback.as_deref(), None);
             self.run_agent(&brief.fragments.render(fix, &context)?, brief.workdir, None)?;
         }
+    }
+
+    fn ask(&self, phase: &str, artifact: &str, content: String) -> std::result::Result<Option<String>, Stop> {
+        let mark = self.store.controls(self.id)?.len();
+        self.emit(Event::ApprovalRequested {
+            phase: phase.to_owned(),
+            artifact: artifact.to_owned(),
+            content,
+        })?;
+        let Control::Revise { feedback } = self.reply(mark, |control| matches!(control, Control::Approve | Control::Revise { .. }))? else {
+            return Ok(None);
+        };
+        self.emit(Event::RevisionRequested {
+            phase: phase.to_owned(),
+            feedback: feedback.clone(),
+        })?;
+        Ok(Some(feedback))
+    }
+
+    fn tour_alone(
+        &self,
+        brief: &Brief<'_>,
+        verify: &Verify,
+        checks: &Checks<'_>,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<(), Stop> {
+        let phase = brief.phase;
+        if !(checks.wait && verify.approve) {
+            return Ok(());
+        }
+        while let Some(toured) = self.tour(brief, verify, artifacts)? {
+            let Some(feedback) = self.ask(phase, TOUR, toured.render(tour::NO_FLOWS))? else {
+                return Ok(self.emit(Event::Approved {
+                    phase: phase.to_owned(),
+                    artifact: TOUR.to_owned(),
+                })?);
+            };
+            let Some(fix) = verify.fix.as_ref() else {
+                return Err(Stop::Failed(format!(
+                    "{phase}: the change was sent back, but this step has no `fix` instructions to send it to"
+                )));
+            };
+            let context = brief.context(artifacts, None, Some(&feedback), None);
+            self.run_agent(&brief.fragments.render(fix, &context)?, brief.workdir, None)?;
+        }
+        Ok(())
+    }
+
+    fn tour(&self, brief: &Brief<'_>, verify: &Verify, artifacts: &mut Artifacts) -> std::result::Result<Option<tour::Tour>, Stop> {
+        let Some(fragment) = verify.tour.as_ref() else {
+            return Ok(None);
+        };
+        let hunks = tour::hunks(&git::diff_since(brief.workdir, brief.run_base)?);
+        if hunks.is_empty() {
+            return Ok(None);
+        }
+        artifacts.insert(CHANGES.to_owned(), tour::listing(&hunks));
+        artifacts.insert(TOUR.to_owned(), String::new());
+        let mut feedback: Option<String> = None;
+        let mut stops = Vec::new();
+        for completion in 0..=COMPLETION_ATTEMPTS {
+            let written = self
+                .produce(brief, fragment, Some(TOUR), feedback.as_deref(), artifacts)?
+                .unwrap_or_default();
+            stops = tour::parse(&written);
+            let unplaced = tour::unplaced(&stops, &hunks);
+            if !stops.is_empty() && unplaced.is_empty() {
+                artifacts.insert(TOUR.to_owned(), written);
+                break;
+            }
+            if completion < COMPLETION_ATTEMPTS {
+                let unplaced = unplaced.join(", ");
+                self.note(&format!("the tour leaves out {unplaced}; sending it back"))?;
+                feedback = Some(format!(
+                    "The tour has no stop in the required form for these hunks: {unplaced}. Write the whole tour again."
+                ));
+            }
+        }
+        artifacts.remove(CHANGES);
+        self.note(&plural(
+            stops.len(),
+            "stop on the tour of the change",
+            "stops on the tour of the change",
+        ))?;
+        Ok(Some(tour::Tour { stops, hunks }))
     }
 
     fn sort_differences(
@@ -1465,7 +1552,6 @@ impl Worker<'_> {
             let video = match &recording.frames {
                 Some(frames) => {
                     let made = video::assemble(frames, &dir.join(format!("{}.mp4", flow.name)), video::ENCODER);
-                    let _ = std::fs::remove_dir_all(frames);
                     match &made {
                         Ok(None) => self.note("no video: ffmpeg is not installed, so the demo has screenshots only")?,
                         Err(problem) => self.note(&format!("no video: {problem}"))?,

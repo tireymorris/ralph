@@ -11,7 +11,7 @@ use crate::config;
 use crate::error::{Error, Result};
 
 const EXTENSION: &str = "md";
-const BUILTIN: [(&str, &str); 20] = [
+const BUILTIN: [(&str, &str); 21] = [
     ("address-review", include_str!("../fragments/address-review.md")),
     ("clarify", include_str!("../fragments/clarify.md")),
     ("commit-rules", include_str!("../fragments/commit-rules.md")),
@@ -30,6 +30,7 @@ const BUILTIN: [(&str, &str); 20] = [
     ("task", include_str!("../fragments/task.md")),
     ("tdd", include_str!("../fragments/tdd.md")),
     ("tests-must-fail", include_str!("../fragments/tests-must-fail.md")),
+    ("tour", include_str!("../fragments/tour.md")),
     ("triage", include_str!("../fragments/triage.md")),
     ("write-tests", include_str!("../fragments/write-tests.md")),
 ];
@@ -136,7 +137,7 @@ impl Fragments {
     }
 }
 
-const TITLES: [(&str, &str); 20] = [
+const TITLES: [(&str, &str); 21] = [
     ("clarify", "Asking you questions"),
     ("design", "Writing the design"),
     ("prototype", "Building the prototype"),
@@ -149,6 +150,7 @@ const TITLES: [(&str, &str); 20] = [
     ("address-review", "Addressing review findings"),
     ("fix-flow", "Fixing a failed flow"),
     ("triage", "Sorting differences"),
+    ("tour", "Writing the tour of the change"),
     ("pr-description", "Writing pull request descriptions"),
     ("setup", "Setting up the environment"),
     ("task", "Shared: The task"),

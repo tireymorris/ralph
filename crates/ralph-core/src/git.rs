@@ -96,6 +96,10 @@ pub fn summary_since(dir: &Path, base: &str) -> Result<String> {
     Ok(format!("{commits}\n\n{files}").trim().to_owned())
 }
 
+pub fn diff_since(dir: &Path, base: &str) -> Result<String> {
+    git(dir, &["diff", "--no-color", "--no-ext-diff", "--find-renames", base])
+}
+
 pub fn snapshot(dir: &Path) -> Result<String> {
     Ok(format!(
         "{}\n{}",

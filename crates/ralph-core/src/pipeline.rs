@@ -75,6 +75,8 @@ pub struct RawPhase {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub triage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub tour: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub demo_upload: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
@@ -86,7 +88,7 @@ pub struct RawPhase {
 
 impl RawPhase {
     pub fn helpers(&self) -> impl Iterator<Item = &String> {
-        self.fix.iter().chain(self.triage.iter())
+        self.fix.iter().chain(self.triage.iter()).chain(self.tour.iter())
     }
 }
 
@@ -132,6 +134,7 @@ impl Phase {
                 raw.attempts = verify.fix.as_ref().map(|_| verify.attempts);
                 raw.fix = verify.fix.clone();
                 raw.triage = verify.triage.clone();
+                raw.tour = verify.tour.clone();
                 raw.approve = Some(verify.approve);
             }
             PhaseKind::Demo => {}
@@ -196,6 +199,8 @@ pub struct Verify {
     pub attempts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub triage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tour: Option<String>,
     pub approve: bool,
 }
 
@@ -395,7 +400,7 @@ impl Pipeline {
                     }
                 }
                 "verify" => {
-                    let named = [&phase.fix, &phase.triage];
+                    let named = [&phase.fix, &phase.triage, &phase.tour];
                     if let Some(missing) = named.into_iter().flatten().find(|fragment| !fragments.contains(fragment)) {
                         return Err(invalid(format!("step {name:?}: there is no fragment named {missing:?}")));
                     }
@@ -408,6 +413,7 @@ impl Pipeline {
                         attempts: phase.fix.as_ref().map_or(0, |_| phase.attempts.unwrap_or(DEFAULT_ATTEMPTS)),
                         fix: phase.fix.clone(),
                         triage: phase.triage.clone(),
+                        tour: phase.tour.clone(),
                         approve: phase.approve.unwrap_or(true),
                     })
                 }
@@ -570,6 +576,7 @@ impl Pipeline {
                         fix: Some("fix-flow".into()),
                         attempts: DEFAULT_ATTEMPTS,
                         triage: Some("triage".into()),
+                        tour: Some("tour".into()),
                         approve: true,
                     }),
                 ),
@@ -628,10 +635,12 @@ impl Pipeline {
                         } else {
                             String::new()
                         };
-                        let differs = if verify.approve {
-                            " Waits for your approval of anything that differs."
-                        } else {
-                            ""
+                        let differs = match (verify.approve, verify.tour.is_some()) {
+                            (true, true) => {
+                                " Then walks you through the code changes and what changed on screen, and waits for your approval."
+                            }
+                            (true, false) => " Waits for your approval of anything that differs.",
+                            (false, _) => "",
                         };
                         format!("Starts your app and replays every flow, with the change and without it.{fixes}{differs}")
                     }
