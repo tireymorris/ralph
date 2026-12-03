@@ -135,14 +135,16 @@ fn the_environment_is_started_for_the_flows_and_stopped_afterwards() {
 #[test]
 fn verifying_is_skipped_when_the_repository_has_no_flows() {
     let flags = tempfile::tempdir().unwrap();
-    let config = format!("[env]\nup = \"touch {}\"\n", flags.path().join("up").display());
+    let config = format!("[env]\nup = \"echo started >> {}\"\n", flags.path().join("up").display());
     let repo = repo_with(&config, &[]);
 
     let (state, events) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]));
 
     assert_eq!(state.status, Status::Completed, "{:?}", state.error);
     assert!(noted(&events, "skipped: there are no flows in .ralph/flows"));
-    assert!(!flags.path().join("up").exists());
+    let starts = fs::read_to_string(flags.path().join("up")).unwrap_or_default();
+    assert_eq!(starts.lines().count(), 1, "only the proposal starts the application");
+    assert!(!noted(&events, "starting the base environment"));
 }
 
 #[test]
