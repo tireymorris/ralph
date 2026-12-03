@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ralph_core::testing::{self, Selected, TestRunner};
+use ralph_core::testing::{self, Scope, Selected, TestRunner};
 
 fn runner(name: &str, files: &str, run: &str) -> TestRunner {
     TestRunner {
@@ -10,6 +10,7 @@ fn runner(name: &str, files: &str, run: &str) -> TestRunner {
         files: vec![files.into()],
         run: run.into(),
         near: None,
+        example: None,
     }
 }
 
@@ -120,4 +121,21 @@ fn a_deleted_file_and_a_file_no_runner_knows_select_nothing() {
         ),
         []
     );
+}
+
+#[test]
+fn a_check_that_takes_files_is_given_the_changed_ones_it_applies_to() {
+    let exists = |file: &Path| file != Path::new("app/gone.rb");
+    let changed = paths(&["app/cart.rb", "app/gone.rb", "app/cart.js", "README.md"]);
+
+    let lint = testing::scope("rubocop {files: **/*.rb **/Gemfile}", &changed, &exists);
+    let format = testing::scope("prettier --check {files}", &paths(&["app/cart.js"]), &exists);
+
+    assert_eq!(lint, Scope::Files("rubocop 'app/cart.rb'".into()));
+    assert_eq!(format, Scope::Files("prettier --check 'app/cart.js'".into()));
+    assert_eq!(
+        testing::scope("rubocop {files: **/*.rb}", &paths(&["README.md"]), &exists),
+        Scope::Nothing
+    );
+    assert_eq!(testing::scope("cargo fmt --check", &changed, &exists), Scope::Everything);
 }

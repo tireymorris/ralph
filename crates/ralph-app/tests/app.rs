@@ -117,6 +117,33 @@ fn cancelling_the_selected_run_stops_it() {
 }
 
 #[test]
+fn a_stopped_change_can_be_discarded_with_its_worktree_and_branches_after_a_second_press() {
+    let dir = ralph_core::testkit::git_repo();
+    let runner = MockRunner::with_lines(std::iter::repeat_n("tick", 2000)).delay(Duration::from_millis(5));
+    let mut app = app(&dir, runner);
+    app.update(Message::PromptChanged("long job".into()));
+    app.update(Message::StartPressed);
+    tick_until(&mut app, App::can_cancel);
+    app.update(Message::CancelPressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("cancelled"));
+    let branches = || ralph_core::testkit::git(dir.path(), &["branch", "--list", "ralph/*"]);
+    assert!(!branches().is_empty());
+
+    app.update(Message::DiscardPressed);
+    assert!(shows(&app, "Delete its branches and worktree") && !branches().is_empty());
+    app.update(Message::DiscardConfirmed);
+
+    assert_eq!(branches(), "");
+    assert!(app.run_rows().is_empty());
+    assert!(
+        !dir.path()
+            .join(".ralph/state/worktrees")
+            .read_dir()
+            .is_ok_and(|mut left| left.next().is_some())
+    );
+}
+
+#[test]
 fn a_blank_prompt_shows_an_error_and_starts_nothing() {
     let dir = ralph_core::testkit::git_repo();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
@@ -678,6 +705,7 @@ fn on_screen(capability: Capability) -> &'static str {
     match capability {
         Capability::StartRun => "Start",
         Capability::CancelRun => "Stop",
+        Capability::DiscardRun => "Discard",
         Capability::Approve => "Approve",
         Capability::Revise => "Request changes",
         Capability::Decline => "Not now",

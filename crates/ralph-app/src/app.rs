@@ -34,6 +34,9 @@ pub enum Message {
     PauseToggled(bool),
     StartPressed,
     CancelPressed,
+    DiscardPressed,
+    DiscardConfirmed,
+    DiscardDropped,
     FeedbackChanged(String),
     RevisePressed,
     ApprovePressed,
@@ -86,6 +89,7 @@ pub struct App {
     playing: bool,
     reel: Vec<PathBuf>,
     details_open: bool,
+    discarding: bool,
     expanded: bool,
     frame: usize,
     transcript: Option<(PathBuf, String)>,
@@ -135,6 +139,7 @@ impl App {
             playing: false,
             reel: Vec::new(),
             details_open: false,
+            discarding: false,
             expanded: false,
             frame: 0,
             transcript: None,
@@ -340,6 +345,14 @@ impl App {
             Message::CancelPressed => {
                 if let Some(run) = self.selected.clone() {
                     self.dispatch(Command::CancelRun { run });
+                }
+            }
+            Message::DiscardPressed => self.discarding = true,
+            Message::DiscardDropped => self.discarding = false,
+            Message::DiscardConfirmed => {
+                if let Some(run) = self.selected.take() {
+                    self.discarding = false;
+                    self.dispatch(Command::DiscardRun { run });
                 }
             }
             Message::RunSelected(run) => {
@@ -670,6 +683,14 @@ impl App {
         self.selected_run().is_some_and(|run| !run.state.status.is_terminal())
     }
 
+    pub fn can_discard(&self) -> bool {
+        self.selected_run().is_some_and(|run| run.state.status.is_terminal())
+    }
+
+    pub fn discarding(&self) -> bool {
+        self.discarding
+    }
+
     fn selected_run(&self) -> Option<&RunSummary> {
         self.runs.iter().find(|run| self.selected.as_ref() == Some(&run.id))
     }
@@ -687,6 +708,7 @@ impl App {
         self.playing = false;
         self.expanded = false;
         self.details_open = false;
+        self.discarding = false;
         self.log.clear();
         self.next_seq = 0;
         self.refresh();

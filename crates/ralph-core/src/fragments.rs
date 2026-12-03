@@ -11,13 +11,12 @@ use crate::config;
 use crate::error::{Error, Result};
 
 const EXTENSION: &str = "md";
-const BUILTIN: [(&str, &str); 24] = [
+const BUILTIN: [(&str, &str); 23] = [
     ("address-review", include_str!("../fragments/address-review.md")),
     ("commit-rules", include_str!("../fragments/commit-rules.md")),
     ("conventions", include_str!("../fragments/conventions.md")),
     ("fix", include_str!("../fragments/fix.md")),
     ("fix-environment", include_str!("../fragments/fix-environment.md")),
-    ("fix-ci", include_str!("../fragments/fix-ci.md")),
     ("map-tests", include_str!("../fragments/map-tests.md")),
     ("fix-flow", include_str!("../fragments/fix-flow.md")),
     ("flows", include_str!("../fragments/flows.md")),
@@ -140,7 +139,7 @@ impl Fragments {
     }
 }
 
-const TITLES: [(&str, &str); 24] = [
+const TITLES: [(&str, &str); 23] = [
     ("proposal", "Mocking the proposal"),
     ("plan", "Planning the code"),
     ("plan-review", "Reviewing the plan"),
@@ -153,7 +152,6 @@ const TITLES: [(&str, &str); 24] = [
     ("address-review", "Addressing review findings"),
     ("fix-flow", "Fixing a failed flow"),
     ("fix-environment", "Fixing an app that will not start"),
-    ("fix-ci", "Fixing what CI found"),
     ("map-tests", "Finding the tests a change needs"),
     ("triage", "Sorting differences"),
     ("tour", "Writing the tour of the change"),

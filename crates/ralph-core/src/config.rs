@@ -29,6 +29,14 @@ pub struct RepoConfig {
     pub normalise: Vec<Rule>,
     #[serde(default)]
     pub tests: Vec<TestRunner>,
+    #[serde(default)]
+    pub checks: ChecksConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChecksConfig {
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -106,8 +114,6 @@ pub struct PublishConfig {
     pub command: Vec<String>,
     #[serde(default)]
     pub demo_upload: Option<Vec<String>>,
-    #[serde(default)]
-    pub watch: Option<String>,
 }
 
 impl Default for PublishConfig {
@@ -116,7 +122,6 @@ impl Default for PublishConfig {
             remote: default_remote(),
             command: default_publish_command(),
             demo_upload: None,
-            watch: None,
         }
     }
 }
@@ -129,9 +134,6 @@ impl PublishConfig {
         let uploads = |upload: &Vec<String>| upload.iter().any(|arg| arg.contains("{file}"));
         if self.demo_upload.as_ref().is_some_and(|upload| !uploads(upload)) {
             return Some("[publish]: `demo_upload` must include {file}, where the path of the file to upload goes");
-        }
-        if self.watch.as_ref().is_some_and(|watch| !watch.contains("{branch}")) {
-            return Some("[publish]: `watch` must include {branch}, where the branch whose pull request to wait for goes");
         }
         None
     }

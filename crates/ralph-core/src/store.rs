@@ -120,6 +120,11 @@ impl RunStore {
         read_lines(&self.run_dir(id).join(CONTROL_FILE))
     }
 
+    pub fn remove(&self, id: &RunId) -> Result<()> {
+        let dir = self.existing_run_dir(id)?;
+        fs::remove_dir_all(&dir).map_err(Error::io(&dir))
+    }
+
     pub fn artifact_path(&self, id: &RunId, name: &str) -> PathBuf {
         self.run_dir(id).join(name)
     }

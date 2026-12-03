@@ -41,12 +41,13 @@ url = "http://localhost:{port}"            # where a browser reaches it; Ralph r
 ready_timeout_secs = 120                   # optional: how long starting may take
 
 [commands]                                 # optional: only the checks that need changing
-lint = "bin/lint --quiet"
+lint = "bin/lint --quiet {files: **/*.rb}"
 
 [[tests]]                                  # optional: one for each test runner Ralph got wrong or missed
 name = "rspec"
 files = ["spec/**/*_spec.rb"]              # which files are its tests
 run = "bundle exec rspec {files}"          # runs the test files Ralph puts in place of {files}
+example = "spec/models/cart_spec.rb"       # a quick test file that passes, to try the runner on
 ```
 
 Every command runs with `sh -c` in the worktree. `up`, `ready`, `seed` and `down` see `RALPH_PORT`, a free port chosen by Ralph, and `RALPH_URL`. Use `$RALPH_PORT` instead of a fixed port wherever the application lets you. For a tool with no server, write only `up = "true"`.
@@ -55,7 +56,7 @@ A worktree is used for more than starting the application: agents run the tests 
 
 ## The checks
 
-Ralph runs the `format` and `lint` commands listed above after every step of a change, and they must pass, so each has to finish in a few minutes on this machine. Try them in the prepared worktree. Leave out of `[commands]` the ones that work, and write a replacement for one that cannot work as it is. Commands see `RALPH_BASE`, the commit the change started from.
+Ralph runs the `format` and `lint` commands listed above after every step of a change, and they must pass, so each has to be quick. A command with `{files}` in it is given only the files the change touched, and skipped when it touched none; `{files: **/*.rb **/*.rake}` narrows that to the files matching those globs. Try each command in the prepared worktree. Leave out of `[commands]` the ones that work, and write a replacement for one that fails here, checks the whole repository when it could take `{files}`, or is not this repository's real check. Write `lint = ""` to say the repository has no such check. Ralph tries every one on the fresh worktree, on one file for those that take files, and sends it back if it fails or takes more than three minutes.
 
 Tests are different. Ralph never runs the whole suite; that is left to CI. After each step it runs the test files the change wrote, and the existing tests an agent finds that exercise the code it touched, at every level the repository tests at. Which tests those are is worked out for each change. All it needs from this repository is how to run test files it names, once for each test runner:
 {% if profile.tests is defined and profile.tests %}
@@ -72,6 +73,7 @@ Write a `[[tests]]` entry for a runner that is missing, or to replace a detected
 
 - `files`: globs, from the top of the repository, for the files that hold this runner's tests, at every level: unit, integration and end-to-end, if one command runs them all.
 - `run`: the command. Put `{files}` where the test files go; it must work for one file and for many. For a runner that tests a folder or a package at a time instead, put `{dirs}` there, as in `go test {dirs}`; Ralph fills it with the folder of each test file, written like `./cart`.
+- `example`: one existing test file that passes and is quick, which Ralph runs to try the runner. Without it Ralph picks a file itself.
 - `near`: optional, with `{dirs}` only. A file name such as `Cargo.toml`; Ralph then gives the nearest folder above each file that holds it, instead of the file's own folder.
 
 Any stack works: all Ralph needs is a command that runs the tests in the files or folders it names. If the repository has tests and none of this fits how they are run, 

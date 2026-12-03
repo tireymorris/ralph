@@ -104,6 +104,7 @@ impl Engine {
         match command {
             Command::StartRun { prompt, auto, pause } => self.start_run(prompt.trim(), auto, pause),
             Command::CancelRun { run } => self.cancel_run(run),
+            Command::DiscardRun { run } => self.discard_run(run),
             Command::Approve { run } => {
                 self.reply_to_approval(&run, Control::Approve)?;
                 Ok(Outcome::Approved { run })
@@ -288,5 +289,19 @@ impl Engine {
         }
         self.store.send_control(&run, Control::Cancel)?;
         Ok(Outcome::CancelRequested { run })
+    }
+
+    fn discard_run(&self, run: RunId) -> Result<Outcome> {
+        let state = self.store.state(&run)?;
+        if !state.status.is_terminal() {
+            return Err(Error::RunNotFinished { run });
+        }
+        let repo = &self.workspace.repo;
+        if let Some(worktree) = &state.worktree {
+            git::remove_worktree(repo, worktree);
+        }
+        git::delete_branches(repo, &format!("ralph/{run}"));
+        self.store.remove(&run)?;
+        Ok(Outcome::Discarded { run })
     }
 }

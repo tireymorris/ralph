@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 const FILES: &str = "{files}";
 const FOLDERS: &str = "{dirs}";
+const SCOPED: &str = r"\{files(?::([^}]*))?\}";
+const PROSE: [&str; 5] = ["md", "markdown", "txt", "rst", "adoc"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +16,8 @@ pub struct TestRunner {
     pub run: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +105,45 @@ impl TestRunner {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Scope {
+    Everything,
+    Nothing,
+    Files(String),
+}
+
+pub fn scope(run: &str, changed: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Scope {
+    let Some((placeholder, globs)) = scoped(run) else {
+        return Scope::Everything;
+    };
+    let files = named(changed.iter().filter(|file| exists(file) && globs.covers(file)));
+    if files.is_empty() {
+        return Scope::Nothing;
+    }
+    Scope::Files(run.replace(&placeholder, &quoted(&files)))
+}
+
+pub fn applies_to<'a>(run: &str, files: &'a [PathBuf]) -> Option<Vec<&'a PathBuf>> {
+    let (_, globs) = scoped(run)?;
+    Some(files.iter().filter(|file| globs.covers(file)).collect())
+}
+
+fn scoped(run: &str) -> Option<(String, Globs)> {
+    let found = Regex::new(SCOPED).ok()?.captures(run)?;
+    let globs: Vec<String> = found
+        .get(1)
+        .map_or("", |globs| globs.as_str())
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    Some((found[0].to_owned(), Globs::new(&globs)))
+}
+
+pub fn is_prose(file: &Path) -> bool {
+    let extension = file.extension().map(|extension| extension.to_string_lossy().to_lowercase());
+    extension.is_some_and(|extension| PROSE.contains(&extension.as_str()))
+}
+
 pub fn is_test(runners: &[TestRunner], file: &Path) -> bool {
     runners.iter().any(|runner| runner.is_test(file))
 }
@@ -143,6 +186,10 @@ struct Globs(Vec<Regex>);
 impl Globs {
     fn new(globs: &[String]) -> Self {
         Self(globs.iter().filter_map(|glob| pattern(glob)).collect())
+    }
+
+    fn covers(&self, file: &Path) -> bool {
+        self.0.is_empty() || self.matches(file)
     }
 
     fn matches(&self, file: &Path) -> bool {

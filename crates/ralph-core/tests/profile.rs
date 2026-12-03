@@ -66,7 +66,11 @@ fn a_go_repo_and_a_ruby_repo_are_detected() {
     let profile = Profile::load(ruby.path()).unwrap();
     assert_eq!(profile.tests[0].run, "bundle exec rspec {files}");
     assert!(!profile.commands.contains_key("test"), "the whole suite is not a check");
-    assert_eq!(command(&profile, "lint").0, "bundle exec rubocop");
+    assert!(
+        command(&profile, "lint")
+            .0
+            .starts_with("bundle exec rubocop --force-exclusion {files: **/*.rb ")
+    );
 }
 
 #[test]

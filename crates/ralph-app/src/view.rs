@@ -352,6 +352,23 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
             .on_press(Message::CancelPressed);
         header = header.push(cancel);
     }
+    if app.can_discard() && app.discarding() {
+        let keep = button(text("Keep").size(13))
+            .padding([8, 14])
+            .style(|_, status| outline(INK, status))
+            .on_press(Message::DiscardDropped);
+        let discard = button(text("Delete its branches and worktree").size(13))
+            .padding([8, 14])
+            .style(|_, status| outline(BAD, status))
+            .on_press(Message::DiscardConfirmed);
+        header = header.push(keep).push(discard);
+    } else if app.can_discard() {
+        let discard = button(text("Discard").size(13))
+            .padding([8, 14])
+            .style(|_, status| outline(MUTED, status))
+            .on_press(Message::DiscardPressed);
+        header = header.push(discard);
+    }
 
     let mut main = column![].spacing(16).width(Fill).height(Fill);
     if let Some(error) = &state.error {

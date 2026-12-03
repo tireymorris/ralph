@@ -92,7 +92,7 @@ fn an_environment_that_does_not_start_is_sent_back_with_what_went_wrong() {
 fn setting_up_again_replaces_the_environment_and_keeps_the_rest_of_the_config() {
     let repo = git_repo();
     fs::create_dir_all(repo.path().join(".ralph")).unwrap();
-    let before = "[commands]\ntest = \"make test\"\n\n[env]\nup = \"old\"\nready = \"old-ready\"\n\n[context]\nfiles = []\n";
+    let before = "[commands]\ntest = \"true\"\n\n[env]\nup = \"old\"\nready = \"old-ready\"\n\n[context]\nfiles = []\n";
     fs::write(repo.path().join(".ralph/config.toml"), before).unwrap();
     let runner = MockRunner::with_lines(["x"]).writing("environment", WORKING);
     let engine = engine(repo.path(), &runner);
@@ -101,7 +101,7 @@ fn setting_up_again_replaces_the_environment_and_keeps_the_rest_of_the_config() 
     engine.wait_until_finished(&run, WAIT).unwrap();
 
     let after = config(repo.path());
-    assert!(after.contains("test = \"make test\"") && after.contains("[context]"), "{after}");
+    assert!(after.contains("test = \"true\"") && after.contains("[context]"), "{after}");
     assert!(!after.contains("old"), "{after}");
     assert_eq!(engine.environment().unwrap().map(|env| env.up), Some("true".into()));
     assert!(
@@ -217,6 +217,12 @@ fn setting_up_tries_each_test_runner_on_one_test_file_and_saves_it() {
         "{saved}"
     );
     assert!(saved.contains("lint = \"true\"") && !saved.contains("test = \"false\""), "{saved}");
+    assert_eq!(
+        git(repo.path(), &["branch", "--list", "ralph/*"]),
+        "",
+        "setting up leaves no branch behind"
+    );
+    assert!(!repo.path().join(".ralph/state/worktrees").join(run.to_string()).exists());
 }
 
 #[test]
@@ -237,4 +243,41 @@ fn a_test_runner_that_cannot_run_one_test_file_is_sent_back() {
     );
     let saved = config(repo.path());
     assert!(saved.contains("test = \"true\"") && !saved.contains("[[tests]]"), "{saved}");
+}
+
+#[test]
+fn a_runner_is_tried_on_the_test_file_it_names_and_sent_back_when_that_is_not_one_of_its_tests() {
+    let repo = git_repo();
+    with_test(repo.path(), "true\n");
+    let named = |file: &str| format!("{RUNNER}example = \"{file}\"\n");
+    let runner = MockRunner::with_lines(["x"]).writing_in_turn("environment", [named("tests/missing.sh"), named("tests/cart.sh")]);
+    let engine = engine(repo.path(), &runner);
+
+    let run = set_up(&engine, true);
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert!(runner.prompts()[1].contains("tests/missing.sh, is not one of its test files"));
+    assert!(config(repo.path()).contains("example = \"tests/cart.sh\""));
+}
+
+#[test]
+fn a_check_the_repository_already_has_is_tried_too_and_can_be_switched_off() {
+    let repo = git_repo();
+    fs::create_dir_all(repo.path().join(".ralph")).unwrap();
+    fs::write(
+        repo.path().join(".ralph/config.toml"),
+        "[commands]\nlint = \"echo no linter here; exit 1\"\n",
+    )
+    .unwrap();
+    let runner =
+        MockRunner::with_lines(["x"]).writing_in_turn("environment", ["up = \"true\"\n", "up = \"true\"\n\n[commands]\nlint = \"\"\n"]);
+    let engine = engine(repo.path(), &runner);
+
+    let run = set_up(&engine, true);
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert!(runner.prompts()[1].contains("no linter here"));
+    assert!(config(repo.path()).contains("lint = \"\""));
 }

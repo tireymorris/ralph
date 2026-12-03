@@ -82,10 +82,6 @@ pub fn switch(dir: &Path, branch: &str) -> Result<()> {
     git(dir, &["switch", "--quiet", branch]).map(drop)
 }
 
-pub fn merge(dir: &Path, branch: &str) -> Result<()> {
-    git(dir, &["merge", "--quiet", "--no-edit", branch]).map(drop)
-}
-
 pub fn has_branch(dir: &Path, branch: &str) -> bool {
     git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
 }
@@ -96,6 +92,11 @@ pub fn tip(dir: &Path, branch: &str) -> Result<String> {
 
 pub fn switch_back(dir: &Path, branch: &str) -> Result<()> {
     git(dir, &["checkout", "--force", "--quiet", branch])?;
+    git(dir, &["clean", "--force", "-d", "--quiet"]).map(drop)
+}
+
+pub fn restore(dir: &Path, commit: &str) -> Result<()> {
+    git(dir, &["reset", "--hard", "--quiet", commit])?;
     git(dir, &["clean", "--force", "-d", "--quiet"]).map(drop)
 }
 
@@ -144,6 +145,20 @@ pub fn add_detached_worktree(repo: &Path, path: &Path, commit: &str) -> Result<(
 
 pub fn remove_worktree(repo: &Path, path: &Path) {
     let _ = git(repo, &["worktree", "remove", "--force", &path.to_string_lossy()]);
+}
+
+pub fn delete_branches(repo: &Path, prefix: &str) {
+    let named = git(
+        repo,
+        &["for-each-ref", "--format=%(refname:short)", &format!("refs/heads/{prefix}*")],
+    )
+    .unwrap_or_default();
+    for branch in named
+        .lines()
+        .filter(|branch| *branch == prefix || branch.starts_with(&format!("{prefix}-")))
+    {
+        let _ = git(repo, &["branch", "--delete", "--force", "--quiet", branch]);
+    }
 }
 
 fn exclude_state(repo: &Path) -> Result<()> {

@@ -36,7 +36,7 @@ Run `ralph`. It opens the repository you start it in, or the last one you used; 
    - **Plan.** The plan for the real code, already reviewed by a second agent, and the small pull requests it will be built as. **Approve and build** starts the build.
    - **Result.** The demo recorded against the real code, then a tour of the code one stop at a time with the real diffs, ending with what changed on screen.
 4. **Publish, or don't.** Ralph shows the pull request titles and descriptions. **Open pull requests** opens them as stacked drafts; **Not now** leaves the branches in your repository.
-5. **Steer it.** While a change is working, type a note and **Send** it; the agent restarts its step with it. **Follow up** asks a finished change for more, or picks a failed or stopped one back up where it left off. **Stop** ends one. **Show activity** reveals the live log, the build, flow results and files.
+5. **Steer it.** While a change is working, type a note and **Send** it; the agent restarts its step with it. **Follow up** asks a finished change for more, or picks a failed or stopped one back up where it left off. **Stop** ends one, and **Discard** removes a finished one with its worktree and branches. **Show activity** reveals the live log, the build, flow results and files.
 
 Click any screenshot, or press **Full view**, and the recording fills the window: ← and → step through it, space plays it, esc closes it, and **Open the video** hands the recording to your video player.
 
@@ -54,7 +54,7 @@ Each run is a detached process with its own git worktree and branch (`ralph/<id>
 | `implement` → `checks` | Per slice: the change is made; format and lint must pass, and so must the tests the change wrote and the existing tests an agent finds that exercise it. |
 | `review` → `recheck` | Per slice: an agent reviews the diff, another addresses it, checks run again. |
 | `result` | The app is started and every flow in `.ralph/flows` is replayed before and after the change, and the demo is recorded. You get the demo and a **tour** of the code, each stop with the real diff, ending with what changed on screen. |
-| `publish` | You approve the titles and descriptions and Ralph pushes each slice branch and opens one stacked draft pull request per slice, or you decline and it finishes without publishing. With `[publish] watch` set, Ralph then waits for CI and fixes what it finds. |
+| `publish` | You approve the titles and descriptions and Ralph pushes each slice branch and opens one stacked draft pull request per slice, or you decline and it finishes without publishing. |
 
 Every slice is its own branch stacked on the one before. With **Run without stopping for my approval** ticked, Ralph approves everything except publishing, and fails the change if a possible regression remains.
 
@@ -73,7 +73,10 @@ runner = "mine"                       # default: claude
 command = ["my-agent", "--yes"]
 
 [commands]                            # override or add to the detected commands
-lint = "bin/lint --quiet"
+lint = "bin/lint --quiet {files: **/*.rb}"   # {files} is replaced by the files a change touched
+
+[checks]
+timeout_secs = 1200                   # a check still running after this is stopped and counts as failing
 
 [[tests]]                             # how to run the tests Ralph names; Set up writes what detection misses
 name = "rspec"
@@ -98,12 +101,11 @@ replace = "Order #<id>"
 
 [publish]
 remote = "upstream"                   # default: origin
-watch = "gh pr checks {branch} --watch --fail-fast"   # wait for CI on each pull request
 ```
 
 Scripts those commands call live in `.ralph/bin/`. Ralph copies that folder into every worktree it works in, a change can extend it (new sample data, say), and what a change adds is copied back to your checkout when it finishes. If the app will not start for a change, an agent repairs the scripts and Ralph tries again. Checks see `RALPH_BASE`, the commit the change started from.
 
-**Which tests run.** With a test runner, Ralph never runs the whole suite. Before a slice's code is written it runs the test files that slice just wrote, and they must fail. After each later step it runs every test file the change wrote or edited, plus the existing tests that exercise the code it touched. Those are found for each change by a separate agent, not the one writing the code: it follows the diff out to its callers and lists the tests that reach them at every level, from unit to end-to-end, with a reason for each. Ralph keeps only listed files that exist and that a runner can run, caps the list at 30, shows it in the activity log, and asks again only when the change touches code the list did not cover. A runner that works a folder or package at a time takes `{dirs}` instead of `{files}`, or with `near = "Cargo.toml"` the nearest package above each file. RSpec, Minitest, Cargo, Go, Vitest, Jest and pytest are detected; for anything else Set up writes a `[[tests]]` entry and tries it on one real test file. The activity log says so when a change ran no test at all. Agents are told the same rule, so nobody runs the suite by hand. The whole suite is CI's job: set `[publish] watch` to a command that returns once CI has finished for `{branch}`, failing with what went wrong, and Ralph hands a failure to an agent, pushes the fix to that pull request, carries it up the stack and waits again. A repository whose tests cannot be run a file at a time sets `[commands] test` instead, and Ralph runs that as it is.
+**Which tests run.** With a test runner, Ralph never runs the whole suite. Before a slice's code is written it runs the test files that slice just wrote, and they must fail. After each later step it runs every test file the change wrote or edited, plus the existing tests that exercise the code it touched. Those are found for each change by a separate agent, not the one writing the code: it follows the diff out to its callers and lists the tests that reach them at every level, from unit to end-to-end, with a reason for each. Ralph keeps only listed files that exist and that a runner can run, caps the list at 30, shows it in the activity log, and asks again at a later step if the code has changed since. That agent and the reviewer only read: anything they change in the code is undone. A slice that changes code without adding or changing a test file is sent back for one. A runner that works a folder or package at a time takes `{dirs}` instead of `{files}`, or with `near = "Cargo.toml"` the nearest package above each file. RSpec, Minitest, Cargo, Go, Vitest, Jest and pytest are detected; for anything else Set up writes a `[[tests]]` entry and tries it on one real test file. The activity log says so when a change ran no test at all. Agents are told the same rule, so nobody runs the suite by hand. The whole suite is CI's job. A repository whose tests cannot be run a file at a time sets `[commands] test` instead, and Ralph runs that as it is.
 
 A flow is `.ralph/flows/<name>.toml`, replayed in headless Chrome or the shell. Agents add and update flows as they build, and Ralph copies them back to your checkout when a change finishes:
 

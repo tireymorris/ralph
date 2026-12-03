@@ -6,6 +6,7 @@ use crate::id::RunId;
 pub enum Command {
     StartRun { prompt: String, auto: bool, pause: bool },
     CancelRun { run: RunId },
+    DiscardRun { run: RunId },
     Approve { run: RunId },
     Revise { run: RunId, feedback: String },
     Decline { run: RunId },
@@ -20,6 +21,7 @@ pub enum Command {
 pub enum Capability {
     StartRun,
     CancelRun,
+    DiscardRun,
     Approve,
     Revise,
     Decline,
@@ -44,9 +46,10 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Capability; 23] = [
+    pub const ALL: [Capability; 24] = [
         Capability::StartRun,
         Capability::CancelRun,
+        Capability::DiscardRun,
         Capability::Approve,
         Capability::Revise,
         Capability::Decline,
@@ -76,6 +79,7 @@ impl Command {
         match self {
             Command::StartRun { .. } => Capability::StartRun,
             Command::CancelRun { .. } => Capability::CancelRun,
+            Command::DiscardRun { .. } => Capability::DiscardRun,
             Command::Approve { .. } => Capability::Approve,
             Command::Revise { .. } => Capability::Revise,
             Command::Decline { .. } => Capability::Decline,
@@ -93,6 +97,7 @@ impl Command {
 pub enum Outcome {
     RunStarted { run: RunId },
     CancelRequested { run: RunId },
+    Discarded { run: RunId },
     Approved { run: RunId },
     Declined { run: RunId },
     RevisionRequested { run: RunId },

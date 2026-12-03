@@ -11,6 +11,9 @@ use crate::testing::TestRunner;
 const CONVENTION_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 const TEST: &str = "test";
 const SCRIPTS: &str = "js,jsx,ts,tsx,mjs,cjs";
+const RUBY: &str = "**/*.rb **/*.rake **/Gemfile **/Rakefile";
+const PRETTY: &str = "**/*.js **/*.jsx **/*.ts **/*.tsx **/*.mjs **/*.cjs **/*.vue **/*.svelte **/*.css **/*.scss **/*.less";
+const CHECK_TIMEOUT_SECS: u64 = 1200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +43,7 @@ pub struct Profile {
     pub commands: BTreeMap<String, CommandSpec>,
     pub tests: Vec<TestRunner>,
     pub context_files: Vec<String>,
+    pub check_timeout_secs: u64,
 }
 
 impl Profile {
@@ -66,7 +70,12 @@ impl Profile {
             .map(|file| (*file).to_owned())
             .collect();
 
+        profile.check_timeout_secs = config.checks.timeout_secs.unwrap_or(CHECK_TIMEOUT_SECS);
         for (name, run) in &config.commands {
+            if run.trim().is_empty() {
+                profile.commands.remove(name);
+                continue;
+            }
             let spec = CommandSpec {
                 run: run.clone(),
                 source: Source::Config,
@@ -180,7 +189,7 @@ fn detect_ruby(repo: &Path) -> Option<Detected> {
         commands.push(("test", "bin/rails test".to_owned()));
     }
     if repo.join(".rubocop.yml").is_file() {
-        commands.push(("lint", "bundle exec rubocop".to_owned()));
+        commands.push(("lint", format!("bundle exec rubocop --force-exclusion {{files: {RUBY}}}")));
     }
     Some(("ruby", commands))
 }
@@ -197,8 +206,15 @@ fn detect_node(repo: &Path) -> Option<Detected> {
             .find(|name| manifest["scripts"][**name].is_string())
             .map(|name| format!("{manager} run {name}"))
     };
+    let depends = |name: &str| manifest["devDependencies"][name].is_string() || manifest["dependencies"][name].is_string();
+    let exec = match manager {
+        "pnpm" => "pnpm exec",
+        "yarn" => "yarn",
+        _ => "npx",
+    };
+    let prettier = depends("prettier").then(|| format!("{exec} prettier --check {{files: {PRETTY}}}"));
     let commands = [
-        ("format", script(&["format:check", "prettier:check", "format"])),
+        ("format", prettier.or_else(|| script(&["format:check", "prettier:check", "format"]))),
         ("lint", script(&["lint"])),
         ("test", script(&["test"])),
     ];
@@ -212,8 +228,8 @@ fn detect_python(repo: &Path) -> Option<Detected> {
     }
     let mut commands = vec![("test", "pytest".to_owned())];
     if pyproject.is_some_and(|text| text.contains("ruff")) {
-        commands.push(("format", "ruff format --check .".to_owned()));
-        commands.push(("lint", "ruff check .".to_owned()));
+        commands.push(("format", "ruff format --check {files: **/*.py}".to_owned()));
+        commands.push(("lint", "ruff check {files: **/*.py}".to_owned()));
     }
     Some(("python", commands))
 }
@@ -224,6 +240,7 @@ fn runner(name: &str, files: &[&str], run: &str) -> TestRunner {
         files: files.iter().map(|glob| (*glob).to_owned()).collect(),
         run: run.to_owned(),
         near: None,
+        example: None,
     }
 }
 

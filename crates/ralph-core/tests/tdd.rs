@@ -139,21 +139,25 @@ fn test_file(repo: &Path, name: &str, text: &str) {
     fs::write(repo.join("tests").join(name), text).unwrap();
 }
 
+fn commit_tests(repo: &Path) {
+    ralph_core::testkit::git(repo, &["add", "-A"]);
+    ralph_core::testkit::git(repo, &["commit", "-q", "-m", "tests"]);
+}
+
 #[test]
 fn only_the_tests_a_change_wrote_and_the_ones_an_agent_found_to_exercise_it_are_run() {
     let repo = git_repo();
     configure(repo.path(), RUNNER);
     test_file(repo.path(), "unrelated.sh", "exit 1\n");
     test_file(repo.path(), "old.sh", "true\n");
-    ralph_core::testkit::git(repo.path(), &["add", "-A"]);
-    ralph_core::testkit::git(repo.path(), &["commit", "-q", "-m", "tests"]);
+    commit_tests(repo.path());
     let runner = MockRunner::with_lines(["x"])
         .touching_when(TESTS_PROMPT, "tests/new.sh")
         .touching_when(IMPLEMENT_PROMPT, "done.txt")
-        .writing_file("src/old.txt", "changed\n")
+        .writing_file("src/old.rb", "changed\n")
         .writing(
             "test-map",
-            "- `tests/old.sh`: goes through the old path\n- tests/missing.sh: gone\n- src/old.txt: not a test\n",
+            "- `tests/old.sh`: goes through the old path\n- tests/missing.sh: gone\n- src/old.rb: not a test\n",
         );
 
     let (state, events) = run_to_end(repo.path(), &runner);
@@ -166,7 +170,7 @@ fn only_the_tests_a_change_wrote_and_the_ones_an_agent_found_to_exercise_it_are_
     ));
     assert!(noted(&events, "1 test file found to exercise the code it touched (tests/old.sh)"));
     assert!(noted(&events, "- tests/old.sh: goes through the old path"));
-    assert!(noted(&events, "not test files Ralph can run: tests/missing.sh, src/old.txt"));
+    assert!(noted(&events, "not test files Ralph can run: tests/missing.sh, src/old.rb"));
     let maps = runner
         .prompts()
         .iter()
@@ -201,4 +205,55 @@ fn a_tests_step_that_wrote_no_test_file_is_sent_back() {
     assert_eq!(state.status, Status::Failed);
     assert!(state.error.unwrap().contains("No test file was added or changed"));
     assert!(recoveries(&events) > 0);
+}
+
+#[test]
+fn a_slice_that_changed_code_without_writing_a_test_is_sent_back_for_one() {
+    let repo = git_repo();
+    configure(repo.path(), RUNNER);
+    test_file(repo.path(), "unrelated.sh", "exit 1\n");
+    commit_tests(repo.path());
+    let runner = MockRunner::with_lines(["x"])
+        .touching_when(IMPLEMENT_PROMPT, "done.txt")
+        .touching_when(IMPLEMENT_PROMPT, "cart.rb")
+        .touching_when("no test file was added or changed for it", "tests/late.sh");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert_eq!(recoveries(&events), 1);
+    assert!(noted(&events, "1 test file the change wrote or edited (tests/late.sh)"));
+}
+
+#[test]
+fn what_the_agent_finding_tests_changes_in_the_code_is_undone() {
+    let repo = git_repo();
+    configure(repo.path(), RUNNER);
+    test_file(repo.path(), "unrelated.sh", "exit 1\n");
+    commit_tests(repo.path());
+    let runner = MockRunner::with_lines(["x"])
+        .committing()
+        .touching_when(TESTS_PROMPT, "tests/new.sh")
+        .touching_when(IMPLEMENT_PROMPT, "done.txt")
+        .touching_when(IMPLEMENT_PROMPT, "cart.rb")
+        .touching_when("Find the existing tests", "sneaked.rb");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert!(noted(&events, "undid changes to the code made by the agent finding tests"));
+    let worktrees = repo.path().join(".ralph/state/worktrees");
+    let worktree = fs::read_dir(worktrees).unwrap().next().unwrap().unwrap().path();
+    assert!(worktree.join("cart.rb").is_file() && !worktree.join("sneaked.rb").exists());
+}
+
+#[test]
+fn a_check_that_never_finishes_is_stopped_and_counts_as_failing() {
+    let repo = git_repo();
+    configure(repo.path(), "[checks]\ntimeout_secs = 1\n\n[commands]\ntest = \"sleep 30\"\n");
+
+    let (state, _) = run_to_end(repo.path(), &MockRunner::with_lines(["x"]));
+
+    assert_eq!(state.status, Status::Failed);
+    assert!(state.error.unwrap().contains("did not finish in 1 seconds"));
 }

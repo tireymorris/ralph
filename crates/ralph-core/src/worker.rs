@@ -2,9 +2,10 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -25,7 +26,7 @@ use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
 use crate::state::{Demo, SliceStatus};
 use crate::store::{self, RunStore};
-use crate::testing::{self, TestRunner};
+use crate::testing::{self, Scope, TestRunner};
 use crate::tour;
 use crate::video;
 use crate::workspace::{Setup, Workspace};
@@ -52,10 +53,8 @@ const MAP_TESTS: &str = "map-tests";
 const TEST_MAP: &str = "test-map";
 const TEST_MAP_FILE: &str = "test-map.json";
 const MAPPED_TESTS: usize = 30;
-const CI: &str = "ci";
-const FIX_CI: &str = "fix-ci";
-const CI_FIX_COMMIT: &str = "fix what ci found";
 const RUNNER_TRIES: usize = 3;
+const SLOW_CHECK_SECS: u64 = 180;
 const FIX_ENVIRONMENT: &str = "fix-environment";
 const ENVIRONMENT_REPAIRS: usize = 2;
 const SCRIPTS_PATH: &str = ".ralph/bin";
@@ -219,7 +218,8 @@ struct Checks<'a> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TestMap {
-    covered: Vec<String>,
+    state: String,
+    step: String,
     tests: Vec<String>,
 }
 
@@ -233,6 +233,7 @@ struct Working {
     environment: EnvConfig,
     flows: Vec<Flow>,
     commands: BTreeMap<String, String>,
+    checked: Vec<(String, String)>,
     tests: Vec<TestRunner>,
     tried: Vec<(TestRunner, String)>,
 }
@@ -463,13 +464,13 @@ impl Worker<'_> {
                 Some((name, value)) => format!("- {name}: `{value}`"),
                 None => format!("- {line}"),
             }));
-            if !working.commands.is_empty() {
+            if !working.checked.is_empty() {
                 content.extend([
                     String::new(),
                     "Checks every change has to pass, which pass now:".to_owned(),
                     String::new(),
                 ]);
-                content.extend(working.commands.iter().map(|(name, command)| format!("- {name}: `{command}`")));
+                content.extend(working.checked.iter().map(|(name, command)| format!("- {name}: `{command}`")));
             }
             if !working.tried.is_empty() {
                 content.extend([
@@ -616,15 +617,42 @@ impl Worker<'_> {
             }
         }
         let mut replayed = self.replay_flows(&brief, &flows, &checks, CHANGE, &session.workdir);
-        for (name, command) in &commands {
+        let mut every: BTreeMap<&String, &String> = BTreeMap::new();
+        every.extend(session.profile.commands.iter().map(|(name, command)| (name, &command.run)));
+        every.extend(&commands);
+        every.retain(|name, command| !command.trim().is_empty() && (*name != TEST || tests.is_empty()));
+        let tracked = git::tracked_files(&session.workdir)?;
+        let mut checked = Vec::new();
+        for (name, command) in every {
             if replayed.is_err() {
                 break;
             }
-            self.note(&format!("trying the {name} check: {command}"))?;
-            if let Err(said) = try_command(command, &session.workdir, &session.base)? {
+            let run = match testing::applies_to(command, &tracked) {
+                None => command.clone(),
+                Some(files) => {
+                    let Some(file) = files.get(files.len() / 2) else {
+                        continue;
+                    };
+                    match testing::scope(command, std::slice::from_ref(*file), &|_| true) {
+                        Scope::Files(run) => run,
+                        _ => continue,
+                    }
+                }
+            };
+            self.note(&format!("trying the {name} check: {run}"))?;
+            let started = Instant::now();
+            let tried = try_command(&run, &session.workdir, &session.base)?;
+            let took = started.elapsed().as_secs();
+            if let Err(said) = tried {
                 replayed = Err(Stop::Failed(format!(
-                    "The {name} check, `{command}`, fails on a fresh worktree with nothing changed {said}"
+                    "The {name} check, `{run}`, fails on a fresh worktree with nothing changed {said}\n\nWrite a `{name}` command under `[commands]` that passes here, or `{name} = \"\"` if this repository has no such check."
                 )));
+            } else if took > SLOW_CHECK_SECS {
+                replayed = Err(Stop::Failed(format!(
+                    "The {name} check, `{run}`, took {took} seconds on a fresh worktree. It runs after every step of a change, so write a `{name}` command under `[commands]` that checks only the files a change touched, with `{{files}}`."
+                )));
+            } else {
+                checked.push((name.clone(), command.clone()));
             }
         }
         let runners = if !tests.is_empty() || commands.contains_key(TEST) {
@@ -654,6 +682,7 @@ impl Worker<'_> {
             environment,
             flows,
             commands,
+            checked,
             tests,
             tried,
         };
@@ -680,8 +709,21 @@ impl Worker<'_> {
                     runner.files.join(", ")
                 )));
             }
+            let named = runner.example.as_ref().map(PathBuf::from);
+            if let Some(example) = named.as_ref().filter(|example| !tests.contains(example)) {
+                return Ok(Err(format!(
+                    "The test runner {}: its `example`, {}, is not one of its test files.",
+                    runner.name,
+                    example.display()
+                )));
+            }
+            let middle = tests.len() / 2;
+            let candidates: Vec<&PathBuf> = match &named {
+                Some(example) => vec![example],
+                None => tests.into_iter().skip(middle).take(RUNNER_TRIES).collect(),
+            };
             let mut failed = None;
-            for test in tests.into_iter().take(RUNNER_TRIES) {
+            for test in candidates {
                 let test = test.to_string_lossy().into_owned();
                 let command = runner.command(std::slice::from_ref(&test), &|file| dir.join(file).exists());
                 self.note(&format!("trying {} on one test file: {command}", runner.name))?;
@@ -1110,7 +1152,10 @@ impl Worker<'_> {
         let report = format!("{}-findings", brief.phase);
         for round in 1..=REVIEW_ROUNDS {
             let _ = std::fs::remove_file(self.artifact_file(&report));
-            let content = self.produce(brief, REVIEW, Some(&report), None, artifacts)?.unwrap_or_default();
+            let reviewed = self.reading(brief.workdir, "the reviewer", || {
+                self.produce(brief, REVIEW, Some(&report), None, artifacts)
+            })?;
+            let content = reviewed.unwrap_or_default();
             let findings = list_items(&content);
             self.emit(Event::ReviewFinished {
                 phase: brief.phase.to_owned(),
@@ -1154,8 +1199,7 @@ impl Worker<'_> {
 
         if stack.is_empty() && published {
             git::push(brief.workdir, remote, brief.branch)?;
-            self.note(&format!("pushed {} to {remote}; its pull request is already open", brief.branch))?;
-            return self.watch_ci(brief, publish, stack, &[brief.branch], artifacts);
+            return self.note(&format!("pushed {} to {remote}; its pull request is already open", brief.branch));
         }
         if !stack.is_empty() && stack.iter().all(|built| built.published) {
             return self.note("skipped: every slice already has a pull request");
@@ -1282,80 +1326,7 @@ impl Worker<'_> {
                 None => self.note("the pull request command printed no link")?,
             }
         }
-        let pushed: Vec<&str> = targets.iter().map(|target| target.branch).collect();
-        self.watch_ci(brief, publish, stack, &pushed, artifacts)
-    }
-
-    fn watch_ci(
-        &self,
-        brief: &Brief<'_>,
-        publish: &PublishConfig,
-        stack: &[Built],
-        pushed: &[&str],
-        artifacts: &Artifacts,
-    ) -> std::result::Result<(), Stop> {
-        let Some(watch) = &publish.watch else {
-            return Ok(());
-        };
-        let dir = brief.workdir;
-        let home = git::current_branch(dir);
-        let waiting = Gate {
-            commands: &[CI],
-            expect: Expect::Pass,
-            fix: FIX_CI,
-            when_changed: false,
-        };
-        let local = PHASES.iter().find_map(|phase| match phase.kind {
-            PhaseKind::Gate(gate) if gate.expect == Expect::Pass => Some(gate),
-            _ => None,
-        });
-        let mut fixing: Option<(&str, String)> = None;
-        let watched = self.until_passing(brief, FIX_CI, artifacts, || {
-            if let Some((branch, before)) = fixing.take() {
-                git::commit_everything(dir, CI_FIX_COMMIT)?;
-                if git::tip(dir, branch)? == before {
-                    return Err(Stop::Failed(format!(
-                        "{}: CI failed on {branch} and nothing was changed to fix it",
-                        brief.phase
-                    )));
-                }
-                let position = stack.iter().position(|built| built.branch == branch);
-                let fixed = Brief {
-                    base: position.map_or(brief.base, |position| &stack[position].base),
-                    branch,
-                    ..*brief
-                };
-                if let Some(failure) = local.map(|gate| self.run_checks(&fixed, &gate, artifacts)).transpose()?.flatten() {
-                    fixing = Some((branch, before));
-                    return Ok(Some(failure));
-                }
-                git::push(dir, &publish.remote, branch)?;
-                self.note(&format!("pushed the fix to {branch}"))?;
-                let later = position.map_or(&[][..], |position| &stack[position..]);
-                for pair in later.windows(2) {
-                    git::switch(dir, &pair[1].branch)?;
-                    git::merge(dir, &pair[0].branch)?;
-                    git::push(dir, &publish.remote, &pair[1].branch)?;
-                    self.note(&format!("carried the fix up to {}", pair[1].branch))?;
-                }
-                if let Some(home) = &home {
-                    git::switch(dir, home)?;
-                }
-            }
-            for branch in pushed {
-                self.note(&format!("waiting for CI on {branch}"))?;
-                if let Some(failure) = self.run_check(brief, &waiting, CI, &watch.replace("{branch}", branch))? {
-                    git::switch(dir, branch)?;
-                    fixing = Some((branch, git::tip(dir, branch)?));
-                    return Ok(Some(failure));
-                }
-            }
-            Ok(None)
-        });
-        if let Some(home) = &home {
-            let _ = git::switch(dir, home);
-        }
-        watched
+        Ok(())
     }
 
     fn demo_section(&self, demos: &[Demo], upload: Option<&[String]>, workdir: &Path) -> std::result::Result<Option<String>, Stop> {
@@ -1917,6 +1888,10 @@ impl Worker<'_> {
         if let (Some(cleanup), None) = (cleanup, &state.setup) {
             let _ = self.shell_step_quietly(&cleanup, &workdir, "cleanup-change.log");
         }
+        if state.setup.is_some() {
+            git::remove_worktree(&self.workspace.repo, &workdir);
+            git::delete_branches(&self.workspace.repo, &format!("ralph/{}", self.id));
+        }
     }
 
     fn shell_step_quietly(&self, command: &str, dir: &Path, log: &str) -> std::io::Result<()> {
@@ -1932,7 +1907,15 @@ impl Worker<'_> {
             let failure = if *name == TEST && !brief.profile.tests.is_empty() {
                 self.run_tests(brief, gate, artifacts)?
             } else if let Some(command) = brief.profile.commands.get(*name) {
-                self.run_check(brief, gate, name, &command.run)?
+                let changed = git::changed_files(brief.workdir, brief.run_base, ".")?;
+                match testing::scope(&command.run, &changed, &|file| brief.workdir.join(file).is_file()) {
+                    Scope::Everything => self.run_check(brief, gate, name, &command.run)?,
+                    Scope::Files(run) => self.run_check(brief, gate, name, &run)?,
+                    Scope::Nothing => {
+                        self.note(&format!("skipped {name}: the change touched no file it applies to"))?;
+                        None
+                    }
+                }
             } else {
                 None
             };
@@ -1949,6 +1932,9 @@ impl Worker<'_> {
         let selected = match gate.expect {
             Expect::Fail => testing::select(runners, &git::changed_files(brief.workdir, brief.base, ".")?, &[], &exists),
             Expect::Pass => {
+                if let Some(failure) = self.untested(brief)? {
+                    return Ok(Some(failure));
+                }
                 let changed = git::changed_files(brief.workdir, brief.run_base, ".")?;
                 let mapped = self.map_tests(brief, &changed, artifacts)?;
                 testing::select(runners, &changed, &mapped, &exists)
@@ -1981,6 +1967,47 @@ impl Worker<'_> {
         Ok(None)
     }
 
+    fn untested(&self, brief: &Brief<'_>) -> std::result::Result<Option<Failure>, Stop> {
+        if brief.turn.is_none() {
+            return Ok(None);
+        }
+        let runners = &brief.profile.tests;
+        let mut changed = git::changed_files(brief.workdir, brief.base, ".")?;
+        changed.retain(|file| brief.workdir.join(file).is_file());
+        let code = changed
+            .iter()
+            .any(|file| !testing::is_test(runners, file) && !testing::is_prose(file));
+        if !code || changed.iter().any(|file| testing::is_test(runners, file)) {
+            return Ok(None);
+        }
+        let output =
+            "This slice changed code, but no test file was added or changed for it. Write the tests that prove the slice's behaviours."
+                .to_owned();
+        Ok(Some(Failure {
+            command: TEST.to_owned(),
+            run: String::new(),
+            message: format!("{}: {output}", brief.phase),
+            output,
+        }))
+    }
+
+    fn reading<T>(&self, dir: &Path, who: &str, read: impl FnOnce() -> std::result::Result<T, Stop>) -> std::result::Result<T, Stop> {
+        let (head, before) = (git::head(dir)?, git::snapshot(dir)?);
+        let clean = before.lines().count() == 1;
+        let read = read()?;
+        if git::snapshot(dir)? != before {
+            if clean {
+                git::restore(dir, &head)?;
+                self.note(&format!("undid changes to the code made by {who}, which only reads it"))?;
+            } else {
+                self.note(&format!(
+                    "{who} changed files although it only reads the code; look at what it left"
+                ))?;
+            }
+        }
+        Ok(read)
+    }
+
     fn map_tests(&self, brief: &Brief<'_>, changed: &[PathBuf], artifacts: &Artifacts) -> std::result::Result<Vec<PathBuf>, Stop> {
         let runners = &brief.profile.tests;
         let present = |file: &&PathBuf| brief.workdir.join(file).is_file();
@@ -1989,15 +2016,22 @@ impl Worker<'_> {
             .filter(present)
             .map(|file| file.to_string_lossy().into_owned())
             .collect();
-        let code: Vec<&String> = touched.iter().filter(|file| !testing::is_test(runners, Path::new(file))).collect();
+        let code = |file: &&String| !testing::is_test(runners, Path::new(file)) && !testing::is_prose(Path::new(file));
+        let code: Vec<&String> = touched.iter().filter(code).collect();
         if code.is_empty() {
             return Ok(Vec::new());
         }
+        let mut hasher = DefaultHasher::new();
+        for file in &code {
+            file.hash(&mut hasher);
+            std::fs::read(brief.workdir.join(file)).unwrap_or_default().hash(&mut hasher);
+        }
+        let (state, step) = (format!("{:x}", hasher.finish()), format!("{} on {}", brief.phase, brief.branch));
         let kept = self.store.artifact_path(self.id, TEST_MAP_FILE);
         let saved: Option<TestMap> = std::fs::read_to_string(&kept)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());
-        if let Some(saved) = saved.filter(|saved| code.iter().all(|file| saved.covered.contains(file))) {
+        if let Some(saved) = saved.filter(|saved| saved.state == state || saved.step == step) {
             return Ok(saved.tests.into_iter().map(PathBuf::from).collect());
         }
         let path = self.artifact_file(TEST_MAP);
@@ -2006,7 +2040,10 @@ impl Worker<'_> {
         context["changed"] = json!(touched);
         context["limit"] = json!(MAPPED_TESTS);
         self.note("finding the tests that exercise this change")?;
-        self.run_agent(&brief.fragments.render(MAP_TESTS, &context)?, brief.workdir, Some(&path))?;
+        let prompt = brief.fragments.render(MAP_TESTS, &context)?;
+        self.reading(brief.workdir, "the agent finding tests", || {
+            self.run_agent(&prompt, brief.workdir, Some(&path))
+        })?;
         let written = std::fs::read_to_string(&path).unwrap_or_default();
         let (mut tests, mut reasons, mut refused) = (Vec::new(), Vec::new(), Vec::new());
         for item in list_items(&written) {
@@ -2033,7 +2070,8 @@ impl Worker<'_> {
             ))?;
         }
         let map = TestMap {
-            covered: code.into_iter().cloned().collect(),
+            state,
+            step,
             tests: tests.clone(),
         };
         std::fs::write(&kept, serde_json::to_string(&map).map_err(|error| Stop::Failed(error.to_string()))?)?;
@@ -2054,17 +2092,39 @@ impl Worker<'_> {
         shell.stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output);
         process::in_own_group(&mut shell);
         let mut child = shell.spawn()?;
+        let limit = Duration::from_secs(brief.profile.check_timeout_secs);
+        let started = Instant::now();
         let status = loop {
             if let Some(status) = child.try_wait()? {
-                break status;
+                break Some(status);
             }
             if self.cancelled() {
                 process::stop_group(&mut child);
                 return Err(Stop::Cancelled);
             }
+            if started.elapsed() >= limit {
+                process::stop_group(&mut child);
+                break None;
+            }
             std::thread::sleep(CHECK_POLL);
         };
         let output = process::tail(&std::fs::read_to_string(&log).unwrap_or_default(), OUTPUT_TAIL_LINES);
+        let Some(status) = status else {
+            let output = format!("{output}\nStopped: it was still running after {} seconds.", limit.as_secs());
+            self.emit(Event::CheckFinished {
+                phase: phase.to_owned(),
+                command: name.to_owned(),
+                passed: false,
+                expect: Expect::Pass,
+                output: output.clone(),
+            })?;
+            return Ok(Some(Failure {
+                command: name.to_owned(),
+                run: run.to_owned(),
+                message: format!("{phase}: {name} did not finish in {} seconds\n{output}", limit.as_secs()),
+                output,
+            }));
+        };
         let passed = status.success();
         self.emit(Event::CheckFinished {
             phase: phase.to_owned(),
