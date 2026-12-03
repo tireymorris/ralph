@@ -9,7 +9,7 @@ use ralph_app::app::{App, Message, Tab};
 use ralph_app::view::{WINDOW, theme, view};
 use ralph_core::engine::Engine;
 
-const USAGE: &str = "usage: drive REPO PICTURE.png (look | steps | settings | start PROMPT | setup HINT | approve | revise TEXT | answer A... | note TEXT | stop)";
+const USAGE: &str = "usage: drive REPO PICTURE.png (look | steps | settings | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | answer A... | note TEXT | stop)";
 
 fn shoot(app: &App, path: &PathBuf) {
     let _ = std::fs::remove_file(path);
@@ -57,6 +57,17 @@ fn main() {
             app.update(Message::SetupPressed);
         }
         "approve" => app.update(Message::ApprovePressed),
+        "decline" => app.update(Message::DeclinePressed),
+        "details" => {
+            app.update(Message::DetailsToggled);
+            waits = false;
+        }
+        "next" => {
+            for _ in 0..said.parse().unwrap_or(1) {
+                app.update(Message::StopStepped(true));
+            }
+            waits = false;
+        }
         "revise" => {
             app.update(Message::FeedbackChanged(said));
             app.update(Message::RevisePressed);

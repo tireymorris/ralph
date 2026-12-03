@@ -30,16 +30,15 @@ To try it without spending anything on agents, start it with the built-in mock a
 Run `ralph`. It opens the repository you start it in, or the last one you used; **Open a repository** and the **switch** link under the name pick another. Ralph keeps its state in `.ralph/state/` inside the repository and hides it from git itself.
 
 1. **Set up, once per repository.** Ralph checks its work in your running app, so it has to know how to start it. Press **Set up**: an agent reads the repository, works out how to start the app, starts it, writes a few starter flows and replays them, then shows you what it found. Approve and it is saved to `.ralph/config.toml`. Add a hint first if there is something the repository does not say, like "start it the way bin/dev does". You can skip this; Ralph then builds and tests but cannot check the running app or record a demo.
-2. **New change.** Say what to build the way you would to a teammate and press **Start**. The two boxes run it without stopping for questions or approvals, or check in with you after each slice.
-3. **Follow it.** Pick a change in the sidebar. The chips show which step it is on and **Activity** is its live log. Results collect on the right: slices, flow results, differences, the demo, screenshots and pull requests.
-4. **Reply when it needs you.** A card appears: answer its questions, or read what it wrote and press **Approve** or **Request changes**.
-5. **Steer it.** **Send note** tells a working change something to keep in mind; the agent restarts its step with it. **Follow up** asks a finished change for more (one more slice and pull request) or picks a failed or stopped one back up where it left off. **Stop** ends one.
+2. **New change.** Say what to build the way you would to a teammate and press **Start**. The two boxes run it without stopping for approvals, or check in with you after each pull request's worth of work.
+3. **Review three things.** A change moves through **Proposal · Plan · Build · Result**, and stops for you three times:
+   - **Proposal.** Ralph mocks the change quickly and records it. Watch the recording, read what it assumed and what is faked, and **Approve** or **Request changes** until it is what you want.
+   - **Plan.** The plan for the real code, already reviewed by a second agent for code quality, and the small pull requests it will be built as.
+   - **Result.** After the build: the demo recorded against the real code, then a tour of the code one stop at a time with the real diffs, ending with what changed on screen.
+4. **Publish, or don't.** At the end Ralph shows the pull request titles and descriptions. **Publish** opens them as stacked drafts; **Not now** leaves the branches in your repository.
+5. **Steer it.** **Send note** tells a working change something to keep in mind; the agent restarts its step with it. **Follow up** asks a finished change for more or picks a failed or stopped one back up where it left off. **Stop** ends one. **Show details** reveals the live log, slices, flow results and files.
 
-**Settings** shows how Ralph starts your app, the flows it replays and the checks a change has to pass.
-
-**Steps** is everything a change goes through, in order. Each step is an agent with written instructions or a check Ralph runs itself. Pick one to rename it, edit its instructions, choose whether it waits for your approval or repeats for each slice; add agents and checks, remove and reorder steps, and **Save**. Ralph refuses an order that cannot run and says why. **Use the standard steps** puts everything back.
-
-Prototypes and demos show inside the app: screenshots large with a filmstrip and Back / Play / Next, and the demo's transcript beside them. Play on a demo plays its recording. The tour shows one stop at a time, with the list of stops beside it.
+**Settings** has two parts. **Repository** shows how Ralph starts your app, the flows it replays and the checks a change has to pass. **Steps** is everything a change goes through, in order: rename a step, edit its instructions, choose whether it waits for your approval or repeats for each slice, add, remove and reorder steps, and **Save**. Ralph refuses an order that cannot run and says why. **Use the standard steps** puts everything back.
 
 ## How a run works
 
@@ -47,16 +46,13 @@ Each run is a detached process with its own git worktree and branch (`ralph/<id>
 
 | Phase | What happens |
 |-------|--------------|
-| `clarify` | An agent asks only what a person can answer; the run waits for answers. |
-| `design` | An agent writes the design; you approve it or send it back. |
-| `prototype` | For changes with a user interface: a throwaway prototype with screenshots, for approval. |
-| `slices` | The design is split into vertical slices, each with its tests, for approval. |
+| `proposal` | An agent mocks the change the quick way on a throwaway branch and writes a flow that shows it. Ralph records that flow and you approve it or send it back. A change with nothing to show skips this. The flow becomes the acceptance test for the real code. |
+| `plan` | An agent plans the code, a second agent reviews the plan for code quality and it is rewritten once if needed, then it is split into small pull requests. You approve it or send it back. |
 | `tests` → `red` | Per slice: tests are written first and must fail. |
 | `implement` → `checks` | Per slice: the change is made; the repo's format, lint and test commands must pass. |
 | `review` → `recheck` | Per slice: an agent reviews the diff, another addresses it, checks run again. |
-| `verify` | The app is started and every flow in `.ralph/flows` is replayed before and after the change. Then you get a **tour** of the change: its code, stop by stop in the order that explains it, each stop with the real diff, ending with what changed on screen. Approve it or send it back. |
-| `demo` | New, changed and `demo = true` flows are recorded: screenshots, a video (with `ffmpeg`), a transcript. |
-| `publish` | You approve the titles and descriptions; Ralph pushes each slice branch and opens one stacked draft pull request per slice. |
+| `result` | The app is started and every flow in `.ralph/flows` is replayed before and after the change, and the demo is recorded. You get the demo and a **tour** of the code, each stop with the real diff, ending with what changed on screen. |
+| `publish` | You approve the titles and descriptions and Ralph pushes each slice branch and opens one stacked draft pull request per slice, or you decline and it finishes without publishing. |
 
 Every slice is its own branch stacked on the one before. With **Don't stop for questions or approvals** ticked, Ralph approves everything except publishing, and fails the change if a possible regression remains.
 
@@ -93,7 +89,7 @@ replace = "Order #<id>"
 
 [[pipeline]]                          # the Steps screen writes these; they replace the standard steps
 name = "checks"
-kind = "gate"                         # ask, agent, prototype, slices, gate, review, verify, demo, publish
+kind = "gate"                         # ask, agent, prototype, plan, slices, gate, review, verify, demo, publish
 commands = ["format", "lint", "test"]
 fix = "fix"                           # fragment that sends a failure back to the agent
 ```
