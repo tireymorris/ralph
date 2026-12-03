@@ -9,6 +9,7 @@ use ralph_core::workspace::CONFIG_DIR_ENV;
 
 const REFRESH: Duration = Duration::from_millis(300);
 const BEAT: Duration = Duration::from_millis(1500);
+const FRAME: Duration = Duration::from_millis(100);
 const RECENTS_FILE: &str = "recent";
 const HELP: &str = "\
 Ralph takes a change from a sentence to draft pull requests.
@@ -74,7 +75,8 @@ fn main() -> ExitCode {
         .subscription(|app| {
             let refresh = iced::time::every(REFRESH).map(|_| Message::Tick);
             if app.playing() {
-                iced::Subscription::batch([refresh, iced::time::every(BEAT).map(|_| Message::Beat)])
+                let beat = if app.frame().is_some() { FRAME } else { BEAT };
+                iced::Subscription::batch([refresh, iced::time::every(beat).map(|_| Message::Beat)])
             } else {
                 refresh
             }

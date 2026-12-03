@@ -13,6 +13,9 @@ use ralph_core::state::{RunState, RunSummary, Waiting};
 const RECENTS: usize = 8;
 const SETUP_STEPS: [&str; 1] = ["setup"];
 const SINGLE_KINDS: [&str; 7] = ["ask", "prototype", "slices", "review", "verify", "demo", "publish"];
+const TOUR: &str = "tour";
+const FRAMES: &str = "frames";
+const STOP: &str = "## ";
 const NEW_STEP: &str = "new-step";
 const NEW_CHECK: &str = "check";
 const STARTER: &str = "\
@@ -39,6 +42,8 @@ pub enum Tab {
 #[derive(Debug, Clone)]
 pub enum Message {
     PromptChanged(String),
+    PromptEdited(text_editor::Action),
+    FeedbackEdited(text_editor::Action),
     AutoToggled(bool),
     PauseToggled(bool),
     StartPressed,
@@ -71,6 +76,8 @@ pub enum Message {
     StepRemoved,
     StepAdded(&'static str),
     StepsResetPressed,
+    StopSelected(usize),
+    StopStepped(bool),
     ShotSelected(usize),
     ShotStepped(bool),
     PlayToggled,
@@ -101,12 +108,16 @@ pub struct App {
     step: Option<usize>,
     shot: usize,
     playing: bool,
+    reel: Vec<PathBuf>,
+    frame: usize,
     transcript: Option<(PathBuf, String)>,
     engine: Engine,
     runs: Vec<RunSummary>,
     selected: Option<RunId>,
     log: Vec<Entry>,
     review: Option<(String, Vec<markdown::Item>)>,
+    tour: Vec<(String, Vec<markdown::Item>)>,
+    stop: usize,
     phases: Vec<String>,
     tab: Tab,
     next_seq: u64,
@@ -124,6 +135,8 @@ pub struct App {
     fragment_rows: Vec<FragmentInfo>,
     viewed: Option<FragmentDetail>,
     editor: text_editor::Content,
+    composer: text_editor::Content,
+    critique: text_editor::Content,
     setup_hint: String,
     notice: Option<String>,
     recents: Vec<PathBuf>,
@@ -148,12 +161,16 @@ impl App {
             step: None,
             shot: 0,
             playing: false,
+            reel: Vec::new(),
+            frame: 0,
             transcript: None,
             engine,
             runs: Vec::new(),
             selected: None,
             log: Vec::new(),
             review: None,
+            tour: Vec::new(),
+            stop: 0,
             phases: Vec::new(),
             tab: Tab::New,
             next_seq: 0,
@@ -171,6 +188,8 @@ impl App {
             fragment_rows: Vec::new(),
             viewed: None,
             editor: text_editor::Content::new(),
+            composer: text_editor::Content::new(),
+            critique: text_editor::Content::new(),
             setup_hint: String::new(),
             notice: None,
             recents,
@@ -224,6 +243,14 @@ impl App {
 
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    pub fn composer(&self) -> &text_editor::Content {
+        &self.composer
+    }
+
+    pub fn critique(&self) -> &text_editor::Content {
+        &self.critique
     }
 
     pub fn editor(&self) -> &text_editor::Content {
@@ -397,7 +424,27 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) {
+        self.apply(message);
+        if typed(&self.composer) != self.prompt {
+            self.composer = text_editor::Content::with_text(&self.prompt);
+        }
+        if typed(&self.critique) != self.feedback {
+            self.critique = text_editor::Content::with_text(&self.feedback);
+        }
+    }
+
+    fn apply(&mut self, message: Message) {
         match message {
+            Message::PromptEdited(action) => {
+                self.composer.perform(action);
+                self.prompt = typed(&self.composer);
+                self.error = None;
+            }
+            Message::FeedbackEdited(action) => {
+                self.critique.perform(action);
+                self.feedback = typed(&self.critique);
+                self.error = None;
+            }
             Message::PromptChanged(prompt) => {
                 self.prompt = prompt;
                 self.error = None;
@@ -556,18 +603,38 @@ impl App {
                 self.notice = None;
             }
             Message::Opened(target) => self.error = open::that_detached(&target).err().map(|error| format!("{target}: {error}")),
+            Message::StopSelected(stop) => self.stop = stop.min(self.tour.len().saturating_sub(1)),
+            Message::StopStepped(forward) => {
+                let last = self.tour.len().saturating_sub(1);
+                self.stop = if forward {
+                    (self.stop + 1).min(last)
+                } else {
+                    self.stop.saturating_sub(1)
+                };
+            }
             Message::ShotSelected(shot) => {
+                self.reel.clear();
                 self.playing = false;
                 self.show(shot);
             }
             Message::ShotStepped(forward) => {
+                self.reel.clear();
                 self.playing = false;
                 self.advance(forward);
             }
             Message::PlayToggled => {
                 self.playing = !self.playing;
-                if self.playing && self.shot + 1 >= self.shots().len() {
+                self.reel = if self.playing { self.frames() } else { Vec::new() };
+                self.frame = 0;
+                if self.playing && self.reel.is_empty() && self.shot + 1 >= self.shots().len() {
                     self.show(0);
+                }
+            }
+            Message::Beat if !self.reel.is_empty() => {
+                self.frame += 1;
+                if self.frame >= self.reel.len() {
+                    self.reel.clear();
+                    self.playing = false;
                 }
             }
             Message::Beat => {
@@ -594,6 +661,14 @@ impl App {
         self.review.as_ref().map(|(_, items)| items.as_slice())
     }
 
+    pub fn tour(&self) -> &[(String, Vec<markdown::Item>)] {
+        &self.tour
+    }
+
+    pub fn tour_stop(&self) -> usize {
+        self.stop
+    }
+
     pub fn steps(&self) -> Vec<(String, Step)> {
         let setup: Vec<String> = SETUP_STEPS.map(String::from).to_vec();
         self.selected_state()
@@ -602,7 +677,7 @@ impl App {
     }
 
     pub fn sections(&self) -> Vec<Section> {
-        let reviewing = matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "differences");
+        let reviewing = matches!(self.waiting(), Some(Waiting::Approval { artifact, .. }) if artifact == "differences" || artifact == TOUR);
         let mut sections = self.selected_state().map(present::sections).unwrap_or_default();
         sections.retain(|section| !(reviewing && section.title == "Differences"));
         sections
@@ -712,6 +787,26 @@ impl App {
         self.playing
     }
 
+    pub fn frame(&self) -> Option<&PathBuf> {
+        self.reel.get(self.frame)
+    }
+
+    fn frames(&self) -> Vec<PathBuf> {
+        let shots = self.shots();
+        let recorded = shots
+            .get(self.shot)
+            .and_then(|shot| shot.path.parent())
+            .map(|demo| demo.join(FRAMES));
+        let mut frames: Vec<PathBuf> = recorded
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect();
+        frames.sort();
+        frames
+    }
+
     pub fn transcript(&self) -> Option<&str> {
         self.transcript.as_ref().map(|(_, text)| text.as_str())
     }
@@ -814,11 +909,13 @@ impl App {
             _ => 0,
         };
         self.answers.resize(questions, String::new());
-        let content = match self.waiting() {
-            Some(Waiting::Approval { content, .. }) => Some(content.clone()),
-            _ => None,
+        let (content, touring) = match self.waiting() {
+            Some(Waiting::Approval { content, artifact, .. }) => (Some(content.clone()), artifact == TOUR),
+            _ => (None, false),
         };
         if content.as_ref() != self.review.as_ref().map(|(source, _)| source) {
+            self.stop = 0;
+            self.tour = content.as_deref().filter(|_| touring).map(stops).unwrap_or_default();
             self.review = content.map(|content| {
                 let items = markdown::parse(&content).collect();
                 (content, items)
@@ -845,4 +942,26 @@ impl App {
             }
         }
     }
+}
+
+fn stops(content: &str) -> Vec<(String, Vec<markdown::Item>)> {
+    let mut sections: Vec<(String, String)> = Vec::new();
+    for line in content.lines() {
+        match (line.strip_prefix(STOP), sections.last_mut()) {
+            (Some(heading), _) => sections.push((heading.to_owned(), String::new())),
+            (None, Some((_, body))) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            (None, None) => {}
+        }
+    }
+    sections
+        .into_iter()
+        .map(|(heading, body)| (heading, markdown::parse(&body).collect()))
+        .collect()
+}
+
+fn typed(content: &text_editor::Content) -> String {
+    content.text().trim_end_matches('\n').to_owned()
 }

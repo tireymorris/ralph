@@ -372,6 +372,36 @@ fn a_runs_flow_results_are_shown() {
 }
 
 #[test]
+fn the_change_is_reviewed_as_a_tour_one_stop_at_a_time() {
+    let dir = ralph_core::testkit::git_repo();
+    std::fs::create_dir_all(dir.path().join(".ralph")).unwrap();
+    let config = "[[pipeline]]\nname = \"implement\"\nkind = \"agent\"\nprompt = \"implement\"\n\n[[pipeline]]\nname = \"verify\"\nkind = \"verify\"\ntour = \"tour\"\n";
+    std::fs::write(dir.path().join(".ralph/config.toml"), config).unwrap();
+    ralph_core::testkit::git(dir.path(), &["add", "-A"]);
+    ralph_core::testkit::git(dir.path(), &["commit", "-q", "-m", "configure ralph"]);
+    let runner = MockRunner::with_lines(["x"])
+        .writing_file("notes.txt", "remember the milk\n")
+        .committing()
+        .writing("tour", "## Notes are kept in a file\nThe task asks for notes.\nHunks: H1\n");
+    let mut app = interactive_app(&dir, runner);
+
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+
+    let headings: Vec<&str> = app.tour().iter().map(|(heading, _)| heading.as_str()).collect();
+    assert_eq!(headings, ["1. Notes are kept in a file", "What changed on screen"]);
+    assert!(shows(&app, "Review the change") && shows(&app, "1 of 2") && shows(&app, "+remember the milk"));
+
+    app.update(Message::StopStepped(true));
+
+    assert!(shows(&app, "2 of 2") && !shows(&app, "+remember the milk"));
+    assert_eq!(app.tour_stop(), 1);
+
+    app.update(Message::ApprovePressed);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+}
+
+#[test]
 fn differences_from_before_the_change_are_shown_and_accepted_in_the_app() {
     let dir = ralph_core::testkit::git_repo();
     std::fs::create_dir_all(dir.path().join(".ralph/flows")).unwrap();

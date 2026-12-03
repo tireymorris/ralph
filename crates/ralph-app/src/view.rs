@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use iced::keyboard::{Key, key};
 use iced::widget::{
     Column, Container, Row, Scrollable, button, checkbox, column, container, image, markdown, row, scrollable, space, text, text_editor,
     text_input,
@@ -30,14 +31,18 @@ const BAD: Color = Color::from_rgb8(0xF0, 0x61, 0x6D);
 
 const TITLEBAR: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
 const THUMB: (f32, f32) = (112.0, 70.0);
-const TRANSCRIPT_HEIGHT: f32 = 72.0;
 const LONG_NOTE: usize = 24;
 const TOOL_CHARS: usize = 120;
+const TOOL: &str = "tool: ";
 const COMPACT_ACTIVITY: f32 = 190.0;
 const SIDEBAR_WIDTH: f32 = 264.0;
 const DETAILS_WIDTH: f32 = 320.0;
 const PAGE_WIDTH: f32 = 720.0;
 const STEPS_WIDTH: f32 = 300.0;
+const TOUR_WIDTH: f32 = 250.0;
+const COMPOSER_HEIGHT: f32 = 96.0;
+const FEEDBACK_HEIGHT: f32 = 64.0;
+const SUBMIT_HINT: &str = "⌘↩ to send";
 const SHARED: &str = "Shared: ";
 
 pub fn theme() -> Theme {
@@ -187,12 +192,14 @@ fn run_card<'a>(run: RunRow, viewing: bool) -> Element<'a, Message> {
 }
 
 fn new_page(app: &App) -> Element<'_, Message> {
-    let input = text_input("Add a CSV export to the orders page", app.prompt())
-        .on_input(Message::PromptChanged)
-        .on_submit(Message::StartPressed)
+    let input = text_editor(app.composer())
+        .placeholder("Add a CSV export to the orders page")
+        .on_action(Message::PromptEdited)
+        .key_binding(|press| submits(press, Message::StartPressed))
         .padding(12)
         .size(15)
-        .style(field);
+        .min_height(COMPOSER_HEIGHT)
+        .style(editing);
     let start = button(text("Start").size(14))
         .padding([11, 22])
         .style(|_, status| solid(ACCENT, status))
@@ -205,12 +212,16 @@ fn new_page(app: &App) -> Element<'_, Message> {
         text("Say it the way you would to a teammate. Ralph asks about anything it cannot work out, shows you the design before building, and opens draft pull requests at the end.")
             .size(13)
             .color(MUTED),
-        row![input, start].spacing(8),
+        input,
         row![
             option("Don't stop for questions or approvals", app.auto(), Message::AutoToggled),
-            option("Check in with me after each slice", app.pause(), Message::PauseToggled)
+            option("Check in with me after each slice", app.pause(), Message::PauseToggled),
+            space::horizontal(),
+            text(SUBMIT_HINT).size(12).color(FAINT),
+            start
         ]
-        .spacing(20),
+        .spacing(20)
+        .align_y(Center),
     ]
     .spacing(12);
     if let Some(error) = app.error() {
@@ -313,10 +324,10 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         }
         None => false,
     };
-    main = main.push(activity(app.log(), asking || showing));
+    main = main.push(activity(app.log(), asking || showing, reviewing));
 
     let mut body = row![main].spacing(16).height(Fill);
-    if let Some(details) = details(app) {
+    if let Some(details) = details(app).filter(|_| app.tour().is_empty()) {
         body = body.push(details);
     }
     column![header, steps, body].spacing(14).height(Fill).into()
@@ -387,7 +398,7 @@ fn question_form<'a>(questions: &'a [String], answers: &'a [String]) -> Element<
     card(content).style(|_| raised(Color { a: 0.55, ..WARN })).into()
 }
 
-fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
+fn prose() -> markdown::Settings {
     let palette = theme::Palette {
         background: SURFACE,
         text: INK,
@@ -408,19 +419,62 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         },
         ..markdown::Style::from_palette(palette)
     };
-    let settings = markdown::Settings {
+    markdown::Settings {
         h1_size: 20.into(),
         h2_size: 17.into(),
         h3_size: 15.into(),
         code_size: 12.into(),
         ..markdown::Settings::with_text_size(14, style)
+    }
+}
+
+fn tour(app: &App) -> Option<Element<'_, Message>> {
+    let stops = app.tour();
+    let current = app.tour_stop();
+    let (heading, items) = stops.get(current)?;
+    let list = stops.iter().enumerate().map(|(index, (heading, _))| {
+        let selected = index == current;
+        button(text(heading.as_str()).size(13).color(if selected { INK } else { MUTED }))
+            .width(Fill)
+            .padding([8, 10])
+            .style(move |_, status| toggle(selected, status))
+            .on_press(Message::StopSelected(index))
+            .into()
+    });
+    let list = scroll(Column::with_children(list).spacing(2)).width(TOUR_WIDTH).height(Fill);
+    let step = |label: &'static str, forward: bool, enabled: bool| {
+        button(text(label).size(12))
+            .padding([5, 10])
+            .style(|_, status| outline(INK, status))
+            .on_press_maybe(enabled.then_some(Message::StopStepped(forward)))
     };
-    let document = markdown::view_with(app.review().unwrap_or_default(), settings, &Document);
-    let feedback = text_input("What should change?", app.feedback())
-        .on_input(Message::FeedbackChanged)
-        .on_submit(Message::RevisePressed)
+    let bar = row![
+        text(heading.as_str()).size(17).width(Fill),
+        text(format!("{} of {}", current + 1, stops.len())).size(12).color(MUTED),
+        step("Back", false, current > 0),
+        step("Next", true, current + 1 < stops.len()),
+    ]
+    .spacing(8)
+    .align_y(Center);
+    let stop = scroll(markdown::view_with(items, prose(), &Document)).width(Fill).height(Fill);
+    Some(
+        row![list, column![bar, stop].spacing(12).width(Fill)]
+            .spacing(16)
+            .height(Fill)
+            .into(),
+    )
+}
+
+fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
+    let document = markdown::view_with(app.review().unwrap_or_default(), prose(), &Document);
+    let feedback = text_editor(app.critique())
+        .placeholder("What should change?")
+        .on_action(Message::FeedbackEdited)
+        .key_binding(|press| submits(press, Message::RevisePressed))
         .padding(9)
-        .style(field);
+        .size(14)
+        .height(FEEDBACK_HEIGHT)
+        .style(editing);
     let revise = button(text("Request changes").size(14))
         .padding([9, 14])
         .style(|_, status| outline(INK, status))
@@ -430,17 +484,24 @@ fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
         .style(|_, status| solid(GOOD, status))
         .on_press(Message::ApprovePressed);
     let document = scroll(document).width(Fill).height(Fill);
-    let body: Element<'_, Message> = match viewer(app) {
-        Some(viewer) => row![container(viewer).width(FillPortion(1)), container(document).width(FillPortion(1))]
+    let touring = tour(app);
+    let title = if touring.is_some() {
+        "Review the change".to_owned()
+    } else {
+        format!("Review the {artifact}")
+    };
+    let body: Element<'_, Message> = match (touring, viewer(app)) {
+        (Some(tour), _) => tour,
+        (None, Some(viewer)) => row![container(viewer).width(FillPortion(1)), container(document).width(FillPortion(1))]
             .spacing(16)
             .height(Fill)
             .into(),
-        None => document.into(),
+        (None, None) => document.into(),
     };
     let content = column![
-        attention(format!("Review the {artifact}")),
+        attention(title),
         body,
-        row![feedback, revise, approve].spacing(8),
+        row![feedback, revise, approve].spacing(8).align_y(iced::Bottom)
     ]
     .spacing(12);
     card(content).height(Fill).style(|_| raised(Color { a: 0.55, ..WARN })).into()
@@ -481,8 +542,12 @@ fn attention<'a>(title: impl text::IntoFragment<'a>) -> Row<'a, Message> {
     row![dot(WARN), text(title).size(15)].spacing(8).align_y(Center)
 }
 
-fn activity(log: &[Entry], compact: bool) -> Element<'_, Message> {
-    let entries = log.iter().fold(column![].spacing(5), |list, entry| list.push(entry_line(entry)));
+fn activity(log: &[Entry], compact: bool, brief: bool) -> Element<'_, Message> {
+    let said = |entry: &&Entry| !brief || entry.tone != Tone::Plain || entry.text.starts_with(TOOL);
+    let entries = log
+        .iter()
+        .filter(said)
+        .fold(column![].spacing(5), |list, entry| list.push(entry_line(entry)));
     let feed = scroll(entries).width(Fill).height(Fill).anchor_bottom();
     let height = if compact { Length::Fixed(COMPACT_ACTIVITY) } else { Fill };
     card(column![heading("Activity"), feed].spacing(10)).height(height).into()
@@ -498,7 +563,7 @@ fn entry_line(entry: &Entry) -> Element<'_, Message> {
         Tone::Phase => container(text(entry.text.to_uppercase()).size(11).color(ACCENT))
             .padding(Padding::ZERO.top(8))
             .into(),
-        Tone::Plain if entry.text.starts_with("tool: ") => text(clipped(&entry.text["tool: ".len()..], TOOL_CHARS))
+        Tone::Plain if entry.text.starts_with(TOOL) => text(clipped(&entry.text[TOOL.len()..], TOOL_CHARS))
             .size(11)
             .font(Font::MONOSPACE)
             .color(FAINT)
@@ -539,6 +604,7 @@ fn viewer(app: &App) -> Option<Element<'_, Message>> {
             .style(|_, status| outline(INK, status))
             .on_press(message)
     };
+    let showing = app.frame().cloned().unwrap_or_else(|| current.path.clone());
     let mut bar = row![text(current.caption).size(12).color(MUTED).width(Fill)]
         .spacing(6)
         .align_y(Center);
@@ -549,22 +615,27 @@ fn viewer(app: &App) -> Option<Element<'_, Message>> {
             .push(control("Next", Message::ShotStepped(true)));
     }
     let picture = button(
-        container(
-            image(current.path.clone())
-                .content_fit(ContentFit::Contain)
-                .width(Fill)
-                .height(Fill),
-        )
-        .padding(8)
-        .center(Fill)
-        .style(|_| well(LINE)),
+        container(image(showing).content_fit(ContentFit::Contain).width(Fill).height(Fill))
+            .padding(8)
+            .center(Fill)
+            .style(|_| well(LINE)),
     )
     .padding(0)
     .width(Fill)
     .height(Fill)
     .style(button::text)
     .on_press(Message::Opened(current.path.to_string_lossy().into_owned()));
-    let mut content = column![bar, picture].spacing(10).height(Fill);
+    let stage: Element<'_, Message> = match transcript {
+        Some(transcript) => row![
+            container(picture).width(FillPortion(3)),
+            transcript.width(FillPortion(2)).height(Fill)
+        ]
+        .spacing(10)
+        .height(Fill)
+        .into(),
+        None => picture.into(),
+    };
+    let mut content = column![bar, stage].spacing(10).height(Fill);
     if shots.len() > 1 {
         let selected = app.shot();
         let thumbs = shots.into_iter().enumerate().map(|(index, shot)| {
@@ -582,10 +653,34 @@ fn viewer(app: &App) -> Option<Element<'_, Message>> {
         let bar = scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(4);
         content = content.push(scrollable(Row::with_children(thumbs).spacing(6)).direction(scrollable::Direction::Horizontal(bar)));
     }
-    if let Some(transcript) = transcript {
-        content = content.push(transcript.height(TRANSCRIPT_HEIGHT));
-    }
     Some(content.into())
+}
+
+fn submits(press: text_editor::KeyPress, message: Message) -> Option<text_editor::Binding<Message>> {
+    let enter = matches!(press.key, Key::Named(key::Named::Enter));
+    if enter && press.modifiers.command() {
+        Some(text_editor::Binding::Custom(message))
+    } else {
+        text_editor::Binding::from_key_press(press)
+    }
+}
+
+fn editing(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+    text_editor::Style {
+        background: CANVAS.into(),
+        border: Border {
+            color: if matches!(status, text_editor::Status::Focused { .. }) {
+                ACCENT
+            } else {
+                LINE
+            },
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        placeholder: MUTED,
+        value: INK,
+        selection: tint(ACCENT),
+    }
 }
 
 fn well(edge: Color) -> container::Style {
@@ -815,21 +910,7 @@ fn steps_page(app: &App) -> Element<'_, Message> {
             .size(12)
             .padding(12)
             .height(Fill)
-            .style(|_, status| text_editor::Style {
-                background: CANVAS.into(),
-                border: Border {
-                    color: if matches!(status, text_editor::Status::Focused { .. }) {
-                        ACCENT
-                    } else {
-                        LINE
-                    },
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                placeholder: MUTED,
-                value: INK,
-                selection: tint(ACCENT),
-            });
+            .style(editing);
         body = body
             .push(column![text(title).size(size), text(source).size(12).color(FAINT)].spacing(4))
             .push(editor);
