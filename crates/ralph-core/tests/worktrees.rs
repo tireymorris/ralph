@@ -118,3 +118,35 @@ fn a_repository_whose_checkout_hook_fails_still_gets_its_run() {
 
     assert_eq!(state.status, Status::Completed);
 }
+
+const CLEANING: &str = "[env]\nup = \"true\"\ncleanup = \"test ! -f $(git rev-parse --git-common-dir)/../stuck && echo cleaned >> $(git rev-parse --git-common-dir)/../cleaned\"\n";
+
+#[test]
+fn discarding_a_change_cleans_up_after_it_before_its_worktree_and_branches_go() {
+    let repo = git_repo();
+    std::fs::create_dir_all(repo.path().join(".ralph")).unwrap();
+    std::fs::write(repo.path().join(".ralph/config.toml"), CLEANING).unwrap();
+    let engine = engine(repo.path(), MockRunner::with_lines(["x"]).touching("made-by-runner.txt"));
+    let (run, state) = run_to_end(&engine, "add a thing");
+    let worktree = state.worktree.expect("worktree recorded");
+    let cleaned = || {
+        std::fs::read_to_string(repo.path().join("cleaned"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let before = cleaned();
+
+    std::fs::write(repo.path().join("stuck"), "").unwrap();
+    let refused = engine.dispatch(Command::DiscardRun { run: run.clone() });
+    assert!(matches!(refused, Err(Error::Cleanup { .. })), "{refused:?}");
+    assert!(worktree.is_dir(), "a change that could not be cleaned up is kept");
+
+    std::fs::remove_file(repo.path().join("stuck")).unwrap();
+    engine.dispatch(Command::DiscardRun { run: run.clone() }).unwrap();
+
+    assert_eq!(cleaned(), before + 1);
+    assert!(!worktree.exists());
+    assert_eq!(git(repo.path(), &["branch", "--list", "ralph/*"]), "");
+    assert!(engine.runs().unwrap().is_empty());
+}

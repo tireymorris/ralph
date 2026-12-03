@@ -11,6 +11,7 @@ use crate::flow::{self, Flow};
 use crate::fragments::{self, Fragments};
 use crate::git;
 use crate::id::RunId;
+use crate::process;
 use crate::profile::Profile;
 use crate::runner::Runner;
 use crate::state::{RunState, RunSummary, Status, Waiting};
@@ -21,6 +22,8 @@ use crate::workspace::{CONFIG_DIR_ENV, Workspace};
 const POLL: Duration = Duration::from_millis(20);
 pub const SETUP_PROMPT: &str = "Set up this repository";
 const ABANDONED: &str = "Ralph stopped unexpectedly while working on this. Follow up to pick it back up.";
+const BASE_WORKTREE: &str = "base";
+const CLEANUP_TAIL_LINES: usize = 20;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub trait Spawner: Send + Sync {
@@ -297,8 +300,29 @@ impl Engine {
             return Err(Error::RunNotFinished { run });
         }
         let repo = &self.workspace.repo;
-        if let Some(worktree) = &state.worktree {
+        let base = self.store.artifact_path(&run, BASE_WORKTREE);
+        let worktree = state.worktree.as_ref().filter(|worktree| worktree.is_dir());
+        if let Some(worktree) = worktree {
+            process::stop_strays(&[worktree, &base]);
+            let cleanup = self.environment()?.and_then(|environment| environment.cleanup);
+            if let Some(cleanup) = cleanup.filter(|_| state.setup.is_none()) {
+                let failed = |message: String| Error::Cleanup { run: run.clone(), message };
+                let ran = std::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(&cleanup)
+                    .current_dir(worktree)
+                    .stdin(Stdio::null())
+                    .output()
+                    .map_err(|error| failed(error.to_string()))?;
+                if !ran.status.success() {
+                    let said = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+                    return Err(failed(format!("`{cleanup}` failed\n{}", process::tail(&said, CLEANUP_TAIL_LINES))));
+                }
+            }
             git::remove_worktree(repo, worktree);
+        }
+        if base.is_dir() {
+            git::remove_worktree(repo, &base);
         }
         git::delete_branches(repo, &format!("ralph/{run}"));
         self.store.remove(&run)?;

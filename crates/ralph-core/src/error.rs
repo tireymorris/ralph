@@ -36,6 +36,8 @@ pub enum Error {
     Timeout { run: RunId },
     #[error("could not start a worker for run {run}: {reason}")]
     Spawn { run: RunId, reason: String },
+    #[error("could not clean up after run {run}, so it was kept: {message}")]
+    Cleanup { run: RunId, message: String },
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
     #[error("{path} line {line}: {source}")]
