@@ -8,7 +8,7 @@ use ralph_core::id::RunId;
 use ralph_core::pipeline::{self, PHASES, Stage};
 use ralph_core::present;
 pub use ralph_core::present::{Entry, Section, Step, Tone};
-use ralph_core::state::{Demo, RunState, RunSummary, Waiting};
+use ralph_core::state::{Demo, Kind, RunState, RunSummary, Waiting};
 
 const RECENTS: usize = 8;
 const SETUP_STEPS: [&str; 1] = ["setup"];
@@ -82,12 +82,14 @@ pub struct Shot {
     pub flow: String,
     pub caption: String,
     pub transcript: Option<PathBuf>,
+    pub before: Option<PathBuf>,
 }
 
 pub struct App {
     shot: usize,
     playing: bool,
     reel: Vec<PathBuf>,
+    reel_before: Vec<PathBuf>,
     details_open: bool,
     discarding: bool,
     expanded: bool,
@@ -138,6 +140,7 @@ impl App {
             shot: 0,
             playing: false,
             reel: Vec::new(),
+            reel_before: Vec::new(),
             details_open: false,
             discarding: false,
             expanded: false,
@@ -418,17 +421,22 @@ impl App {
             }
             Message::ShotSelected(shot) => {
                 self.reel.clear();
+                self.reel_before.clear();
                 self.playing = false;
                 self.show(shot);
             }
             Message::ShotStepped(forward) => {
                 self.reel.clear();
+                self.reel_before.clear();
                 self.playing = false;
                 self.advance(forward);
             }
             Message::PlayToggled => {
                 self.playing = !self.playing;
-                self.reel = if self.playing { self.frames() } else { Vec::new() };
+                let shot = self.shots().get(self.shot).cloned();
+                let filmed = |path: Option<&PathBuf>| path.filter(|_| self.playing).map(|path| frames(path)).unwrap_or_default();
+                self.reel_before = filmed(shot.as_ref().and_then(|shot| shot.before.as_ref()));
+                self.reel = filmed(shot.as_ref().map(|shot| &shot.path));
                 self.frame = 0;
                 if self.playing && self.reel.is_empty() && self.shot + 1 >= self.shots().len() {
                     self.show(0);
@@ -438,6 +446,7 @@ impl App {
                 self.frame += 1;
                 if self.frame >= self.reel.len() {
                     self.reel.clear();
+                    self.reel_before.clear();
                     self.playing = false;
                 }
             }
@@ -507,9 +516,21 @@ impl App {
     }
 
     pub fn video(&self) -> Option<&PathBuf> {
+        self.recorded()?.video.as_ref()
+    }
+
+    pub fn video_before(&self) -> Option<&PathBuf> {
+        self.recorded()?.before.as_ref()?.video.as_ref()
+    }
+
+    fn recorded(&self) -> Option<&Demo> {
         let flow = self.shots().get(self.shot).map(|shot| shot.flow.clone())?;
-        let recorded = self.recordings().iter().find(|demo| demo.flow == flow)?;
-        recorded.video.as_ref()
+        self.recordings().iter().find(|demo| demo.flow == flow)
+    }
+
+    pub fn fixing(&self) -> bool {
+        let proposal = self.selected_state().and_then(|state| state.proposal.as_ref());
+        proposal.is_some_and(|proposal| proposal.kind == Kind::Fix)
     }
 
     pub fn details_open(&self) -> bool {
@@ -594,11 +615,13 @@ impl App {
 
     pub fn shots(&self) -> Vec<Shot> {
         let numbered = |demo: &Demo| -> Vec<Shot> {
+            let earlier = demo.before.as_ref().map(|before| before.screenshots.as_slice()).unwrap_or_default();
             let shot = |(index, path): (usize, &PathBuf)| Shot {
                 path: path.clone(),
                 flow: demo.flow.clone(),
                 caption: format!("{}, {} of {}", demo.flow, index + 1, demo.screenshots.len()),
                 transcript: demo.transcript.clone(),
+                before: earlier.get(index).or(earlier.last()).cloned(),
             };
             demo.screenshots.iter().enumerate().map(shot).collect()
         };
@@ -629,20 +652,9 @@ impl App {
         self.reel.get(self.frame)
     }
 
-    fn frames(&self) -> Vec<PathBuf> {
-        let shots = self.shots();
-        let recorded = shots
-            .get(self.shot)
-            .and_then(|shot| shot.path.parent())
-            .map(|demo| demo.join(FRAMES));
-        let mut frames: Vec<PathBuf> = recorded
-            .and_then(|dir| std::fs::read_dir(dir).ok())
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .collect();
-        frames.sort();
-        frames
+    pub fn frame_before(&self) -> Option<&PathBuf> {
+        let along = self.frame * self.reel_before.len() / self.reel.len().max(1);
+        self.reel_before.get(along).or(self.reel_before.last())
     }
 
     pub fn transcript(&self) -> Option<&str> {
@@ -789,4 +801,16 @@ fn stops(content: &str) -> Vec<(String, Vec<markdown::Item>)> {
 
 fn typed(content: &text_editor::Content) -> String {
     content.text().trim_end_matches('\n').to_owned()
+}
+
+fn frames(shot: &Path) -> Vec<PathBuf> {
+    let recorded = shot.parent().map(|demo| demo.join(FRAMES));
+    let mut frames: Vec<PathBuf> = recorded
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    frames.sort();
+    frames
 }

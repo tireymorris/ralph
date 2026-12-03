@@ -70,6 +70,31 @@ pub struct Proposal {
     pub branch: String,
     pub notes: String,
     pub demos: Vec<Demo>,
+    #[serde(default)]
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Feature,
+    Fix,
+}
+
+impl Kind {
+    const MARK: &str = "kind:";
+
+    pub fn read(notes: &str) -> (Self, &str) {
+        let notes = notes.trim_start();
+        let (first, rest) = notes.split_once('\n').unwrap_or((notes, ""));
+        let first = first.trim().to_lowercase();
+        match first.strip_prefix(Self::MARK).map(str::trim) {
+            Some(named) if named.starts_with("fix") => (Self::Fix, rest.trim_start()),
+            Some(_) => (Self::Feature, rest.trim_start()),
+            None => (Self::Feature, notes),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +105,8 @@ pub struct Demo {
     pub video: Option<PathBuf>,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Box<Demo>>,
 }
 
 impl Demo {
@@ -91,9 +118,23 @@ impl Demo {
         self.video.iter().chain(&self.transcript).chain(&self.screenshots)
     }
 
+    pub fn shows_something(&self) -> bool {
+        self.files().next().is_some()
+    }
+
+    pub fn shows_the_same_as(&self, other: &Demo) -> bool {
+        let printed = |demo: &Demo| demo.transcript.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+        self.screenshots.is_empty() && other.screenshots.is_empty() && printed(self) == printed(other)
+    }
+
     pub fn describe(&self) -> String {
-        let files: Vec<String> = self.files().map(|path| format!("  {}", path.display())).collect();
-        format!("demo of {}:\n{}", self.flow, files.join("\n"))
+        let listed = |demo: &Demo| -> Vec<String> { demo.files().map(|path| format!("  {}", path.display())).collect() };
+        let before = self
+            .before
+            .as_ref()
+            .map(|before| format!("\nbefore the change:\n{}", listed(before).join("\n")))
+            .unwrap_or_default();
+        format!("demo of {}:\n{}{before}", self.flow, listed(self).join("\n"))
     }
 }
 
@@ -215,9 +256,10 @@ impl RunState {
                     failure: failure.clone(),
                 });
             }
-            Event::DemoUploaded { flow, url } => {
+            Event::DemoUploaded { flow, url, before } => {
                 let uploaded = self.demos.iter_mut().filter(|demo| demo.flow == *flow);
-                uploaded.for_each(|demo| demo.url = Some(url.clone()));
+                let shown = uploaded.filter_map(|demo| if *before { demo.before.as_deref_mut() } else { Some(demo) });
+                shown.for_each(|demo| demo.url = Some(url.clone()));
             }
             Event::DemoRecorded { demo, .. } => {
                 self.demos.retain(|known| known.flow != demo.flow);
@@ -228,11 +270,18 @@ impl RunState {
                 let accepted = self.differences.iter_mut().filter(|sorted| ids.contains(&sorted.difference.id));
                 accepted.for_each(|sorted| sorted.accepted = true);
             }
-            Event::ProposalMocked { branch, notes, demos, .. } => {
+            Event::ProposalMocked {
+                branch,
+                notes,
+                demos,
+                kind,
+                ..
+            } => {
                 self.proposal = Some(Proposal {
                     branch: branch.clone(),
                     notes: notes.clone(),
                     demos: demos.clone(),
+                    kind: *kind,
                 });
             }
             Event::SlicesPlanned { slices, .. } => {

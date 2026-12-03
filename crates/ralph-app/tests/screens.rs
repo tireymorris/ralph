@@ -149,6 +149,7 @@ fn the_screens_for_a_recording_in_the_window_and_filling_it() {
         transcript: None,
         video: Some(pictures.join("demo.mp4")),
         url: None,
+        before: None,
     };
     let recorded = ralph_core::event::Event::DemoRecorded {
         phase: "result".into(),
@@ -162,6 +163,35 @@ fn the_screens_for_a_recording_in_the_window_and_filling_it() {
     app.update(Message::ExpandToggled);
     app.update(Message::ShotStepped(true));
     shoot(&app, "15-recording-full-view");
+    app.update(Message::ExpandToggled);
+
+    let earlier = ralph_core::state::Demo {
+        flow: "export-orders".into(),
+        screenshots: taken
+            .iter()
+            .rev()
+            .map(|name| pictures.join(name))
+            .filter(|path| path.exists())
+            .collect(),
+        transcript: None,
+        video: Some(pictures.join("before.mp4")),
+        url: None,
+        before: None,
+    };
+    let paired = ralph_core::event::Event::DemoRecorded {
+        phase: "result".into(),
+        demo: ralph_core::state::Demo {
+            screenshots: earlier.screenshots.iter().rev().cloned().collect(),
+            before: Some(Box::new(earlier.clone())),
+            ..earlier
+        },
+        failure: None,
+    };
+    ralph_core::store::RunStore::for_repo(dir.path()).append(&run, paired).unwrap();
+    app.update(Message::Tick);
+    shoot(&app, "15b-recording-before-and-after");
+    app.update(Message::ExpandToggled);
+    shoot(&app, "15c-recording-before-and-after-full-view");
 }
 
 #[test]

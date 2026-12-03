@@ -42,9 +42,11 @@ fn repo_with(config: &str, flow: &str) -> (tempfile::TempDir, tempfile::TempDir)
 }
 
 fn start(repo: &Path) -> (Engine, RunId, RunState) {
-    let runner = MockRunner::with_lines(["x"])
-        .committing()
-        .writing("pull-request-1", "Add a thing\n\nIt adds a thing.\n");
+    start_with(repo, MockRunner::with_lines(["x"]))
+}
+
+fn start_with(repo: &Path, runner: MockRunner) -> (Engine, RunId, RunState) {
+    let runner = runner.committing().writing("pull-request-1", "Add a thing\n\nIt adds a thing.\n");
     let engine = Engine::with_spawner(repo, Box::new(ThreadSpawner::new(Arc::new(runner))));
     let command = Command::StartRun {
         prompt: "add a thing".into(),
@@ -97,7 +99,32 @@ fn what_the_demo_commands_printed_is_added_to_the_pull_request() {
     let body = fs::read_to_string(out.path().join("body.md")).unwrap();
     assert!(body.starts_with("It adds a thing."), "{body}");
     assert!(
-        body.contains("## Demo") && body.contains("$ echo hello from the tour\nhello from the tour"),
+        body.contains("## Demo") && body.contains("$ echo hello from the tour\nhello from the tour") && !body.contains("**Before**"),
+        "{body}"
+    );
+}
+
+#[test]
+fn the_pull_request_shows_the_demo_before_and_after_when_they_differ() {
+    let out = tempfile::tempdir().unwrap();
+    let (repo, _origin) = repo_with(&config(out.path(), ""), "demo = true\n\n[[step]]\nrun = \"cat greeting.txt\"\n");
+    fs::write(repo.path().join("greeting.txt"), "helo\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "greet"]);
+
+    let (engine, run, state) = start_with(repo.path(), MockRunner::with_lines(["x"]).writing_file("greeting.txt", "hello\n"));
+    assert!(
+        matches!(&state.waiting, Some(Waiting::Approval { content, .. }) if content.contains("Before the change: tour")),
+        "{state:?}"
+    );
+    engine.dispatch(Command::Approve { run: run.clone() }).unwrap();
+    let state = engine.wait_until_finished(&run, WAIT).unwrap();
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    let body = fs::read_to_string(out.path().join("body.md")).unwrap();
+    let (before, after) = body.split_once("**After**").expect(&body);
+    assert!(
+        before.contains("**Before**") && before.contains("helo") && after.contains("hello"),
         "{body}"
     );
 }

@@ -9,7 +9,7 @@ use ralph_core::command::{Command, Outcome};
 use ralph_core::engine::{Engine, ThreadSpawner};
 use ralph_core::id::RunId;
 use ralph_core::runner::MockRunner;
-use ralph_core::state::{RunState, Status, Waiting};
+use ralph_core::state::{Kind, RunState, Status, Waiting};
 use ralph_core::testkit::{git, git_repo};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -86,7 +86,9 @@ fn a_change_stops_for_a_recorded_proposal_then_a_plan_then_the_result() {
     let (artifact, content) = approval(&state);
     assert_eq!(artifact, "tour");
     assert!(
-        content.starts_with("## The demo\n\nRecorded against the real code:\n\n- notes\n\n## 1. Notes are kept in a file"),
+        content.starts_with(
+            "## The demo\n\nRecorded before the change and against the real code:\n\n- notes\n\n## 1. Notes are kept in a file"
+        ),
         "{content}"
     );
     assert!(content.contains("## What changed on screen"), "{content}");
@@ -128,7 +130,7 @@ fn a_change_with_nothing_to_show_goes_straight_to_the_plan() {
 fn the_mock_is_built_on_its_own_branch_and_only_its_flow_reaches_the_real_change() {
     let repo = git_repo();
     let runner = MockRunner::with_lines(["x"])
-        .touching_when("You are mocking up", "mock-page.html")
+        .touching_when("You are showing the person", "mock-page.html")
         .writing_file("notes.txt", "remember the milk\n")
         .writing_file(".ralph/flows/notes.toml", FLOW)
         .writing("proposal", NOTES);
@@ -178,7 +180,11 @@ fn a_flow_is_recorded_and_kept_in_the_checkout_even_when_the_repository_ignores_
 
     let proposal = state.proposal.as_ref().unwrap();
     assert_eq!(proposal.demos.len(), 1, "{:?}", state.error);
-    let implement = runner.prompts().into_iter().find(|prompt| prompt.contains("mocking up")).unwrap();
+    let implement = runner
+        .prompts()
+        .into_iter()
+        .find(|prompt| prompt.contains("You are showing the person"))
+        .unwrap();
     assert!(implement.contains("never `git add -f` them"), "{implement}");
 
     approve(&engine, &run);
@@ -227,4 +233,55 @@ fn a_change_that_failed_while_recording_its_proposal_is_picked_back_up() {
     let state = engine.wait_until_settled(&run, WAIT).unwrap();
 
     assert_eq!(approval(&state).0, "proposal");
+}
+
+#[test]
+fn a_fix_is_proposed_by_showing_the_problem_on_code_nobody_changed() {
+    let repo = git_repo();
+    fs::write(repo.path().join("notes.txt"), "remember the mlik\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "add notes"]);
+    let runner = MockRunner::with_lines(["x"])
+        .touching_when("You are showing the person", "fixed-early.txt")
+        .writing_file(".ralph/flows/notes.toml", FLOW)
+        .writing("proposal", format!("Kind: fix\n\n{NOTES}"));
+
+    let (engine, run, state) = start(repo.path(), &runner);
+
+    let (artifact, content) = approval(&state);
+    assert_eq!(
+        (artifact, content.starts_with("## What you will see")),
+        ("proposal", true),
+        "{content}"
+    );
+    let proposal = state.proposal.as_ref().unwrap();
+    assert_eq!(proposal.kind, Kind::Fix);
+    let shown = fs::read_to_string(proposal.demos[0].transcript.as_ref().unwrap()).unwrap();
+    assert!(shown.contains("remember the mlik"), "{shown}");
+    let worktree = state.worktree.clone().unwrap();
+    assert!(!worktree.join("fixed-early.txt").exists(), "a fix is shown on the code as it is");
+    let mock = format!("ralph/{run}-proposal");
+    assert!(!git(repo.path(), &["ls-tree", "-r", "--name-only", &mock]).contains("fixed-early.txt"));
+
+    let state = approve(&engine, &run);
+
+    assert_eq!(approval(&state).0, "plan");
+    assert!(state.worktree.unwrap().join(".ralph/flows/notes.toml").exists());
+}
+
+#[test]
+fn the_result_pairs_each_demo_with_the_same_flow_recorded_before_the_change() {
+    let repo = git_repo();
+    let runner = mocking();
+
+    let (engine, run, _state) = start(repo.path(), &runner);
+    approve(&engine, &run);
+    let state = approve(&engine, &run);
+
+    assert_eq!(approval(&state).0, "tour");
+    let demo = &state.demos[0];
+    let printed = |path: &Option<std::path::PathBuf>| fs::read_to_string(path.as_ref().unwrap()).unwrap();
+    assert!(printed(&demo.transcript).contains("remember the milk"));
+    let before = demo.before.as_ref().expect("recorded before the change too");
+    assert!(!printed(&before.transcript).contains("remember the milk"));
 }

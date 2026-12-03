@@ -551,6 +551,7 @@ fn a_recording_opens_in_a_view_that_fills_the_window_and_is_stepped_with_the_key
         transcript: None,
         video: Some(pictures.path().join("demo.mp4")),
         url: None,
+        before: None,
     };
     let recorded = ralph_core::event::Event::DemoRecorded {
         phase: "result".into(),
@@ -780,4 +781,64 @@ fn everything_the_engine_can_do_appears_on_screen_in_the_app() {
             "{capability:?}: nothing on screen reads {text:?}"
         );
     }
+}
+
+#[test]
+fn a_fix_is_proposed_as_the_problem_to_confirm() {
+    let dir = ralph_core::testkit::git_repo();
+    let flow = "[[step]]\nrun = \"echo teh typo\"\nsnapshot = \"readme\"\n";
+    let runner = MockRunner::with_lines(["x"])
+        .writing_file(".ralph/flows/readme.toml", flow)
+        .writing("proposal", "Kind: fix\n\n## What you will see\nThe typo.\n");
+    let mut app = interactive_app(&dir, runner);
+    start(&mut app);
+    tick_until(&mut app, waiting_for_approval);
+
+    assert!(shows(&app, "Is this the problem?") && shows(&app, "That's the problem"));
+    assert!(!shows(&app, "Kind: fix") && !shows(&app, "Looks right"));
+}
+
+#[test]
+fn a_demo_recorded_before_the_change_too_is_shown_beside_the_one_after() {
+    let dir = ralph_core::testkit::git_repo();
+    let mut app = app(&dir, MockRunner::with_lines(["x"]));
+    start(&mut app);
+    tick_until(&mut app, |app| app.selected_status() == Some("completed"));
+    let pictures = tempfile::tempdir().unwrap();
+    let shot = |name: &str| {
+        let path = pictures.path().join(name);
+        std::fs::write(&path, PIXEL).unwrap();
+        path
+    };
+    let before = ralph_core::state::Demo {
+        flow: "checkout".into(),
+        screenshots: vec![shot("before.png")],
+        transcript: None,
+        video: Some(pictures.path().join("before.mp4")),
+        url: None,
+        before: None,
+    };
+    let demo = ralph_core::state::Demo {
+        screenshots: vec![shot("one.png"), shot("two.png")],
+        video: Some(pictures.path().join("after.mp4")),
+        before: Some(Box::new(before.clone())),
+        ..before
+    };
+    let recorded = ralph_core::event::Event::DemoRecorded {
+        phase: "result".into(),
+        demo,
+        failure: None,
+    };
+    let run = app.run_rows()[0].id.clone();
+    ralph_core::store::RunStore::for_repo(dir.path()).append(&run, recorded).unwrap();
+    app.update(Message::Tick);
+
+    assert!(shows(&app, "Before") && shows(&app, "After") && shows(&app, "checkout, 1 of 2"));
+    assert!(
+        app.shots()
+            .iter()
+            .all(|shot| shot.before.as_ref().is_some_and(|path| path.ends_with("before.png")))
+    );
+    app.update(Message::ExpandToggled);
+    assert!(shows(&app, "Open the video from before") && shows(&app, "Open the video"));
 }

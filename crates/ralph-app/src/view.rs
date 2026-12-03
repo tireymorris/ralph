@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::keyboard::{Key, key};
@@ -13,7 +13,7 @@ use ralph_core::fragments::FragmentSource;
 use ralph_core::present;
 use ralph_core::state::{RunState, Status, Waiting};
 
-use crate::app::{App, Entry, Message, RunRow, Step, Tab, Tone};
+use crate::app::{App, Entry, Message, RunRow, Shot, Step, Tab, Tone};
 
 pub const WINDOW: (f32, f32) = (1320.0, 860.0);
 
@@ -256,7 +256,7 @@ fn new_page(app: &App) -> Element<'_, Message> {
     }
     let intro = column![
         text("What do you want to change?").size(26),
-        text("Write it the way you'd tell a teammate. You approve a mock and a plan before Ralph writes the real code, and nothing is published until you say so.")
+        text("Write it the way you'd tell a teammate. You approve a recording of it and a plan before Ralph writes the real code, and nothing is published until you say so.")
             .size(14)
             .color(MUTED),
     ]
@@ -318,7 +318,7 @@ fn pairs(lines: &[String], code: bool) -> Column<'_, Message> {
 fn doing(phase: &str) -> &'static str {
     match phase {
         "setup" => "Working out how to start your app",
-        "proposal" => "Mocking the change",
+        "proposal" => "Showing it in your app",
         "plan" => "Planning the code",
         "tests" => "Writing the tests",
         "red" => "Checking the tests fail first",
@@ -576,8 +576,13 @@ struct Ask {
     approve: &'static str,
 }
 
-fn ask(artifact: &str) -> Ask {
+fn ask(artifact: &str, fixing: bool) -> Ask {
     let (title, about, approve) = match artifact {
+        PROPOSAL if fixing => (
+            "Is this the problem?",
+            "Your app as it is today, with no code changed. Say what's off if this isn't the problem you meant, before Ralph plans the fix.",
+            "That's the problem",
+        ),
         PROPOSAL => (
             "Is this what you meant?",
             "A quick mock, recorded in your app. None of it is final code, so say what's off before Ralph plans the real thing.",
@@ -619,7 +624,7 @@ fn ask(artifact: &str) -> Ask {
 
 fn review_form<'a>(app: &'a App, artifact: &'a str) -> Element<'a, Message> {
     let publishing = artifact.starts_with(PULL_REQUEST);
-    let asked = ask(artifact);
+    let asked = ask(artifact, app.fixing());
     let feedback = text_editor(app.critique())
         .placeholder("Something off? Say what should change")
         .on_action(Message::FeedbackEdited)
@@ -792,30 +797,42 @@ fn viewer(app: &App) -> Option<Element<'_, Message>> {
         let lines = scroll(text(said).size(11).font(Font::MONOSPACE).color(MUTED)).width(Fill);
         return Some(container(lines).padding(12).width(Fill).height(Fill).style(|_| well(LINE)).into());
     };
-    let showing = app.frame().cloned().unwrap_or_else(|| current.path.clone());
     let bar = Row::with_children(playback(app, shots.len()))
         .push(control("Full view", Some(Message::ExpandToggled)))
         .spacing(6)
         .align_y(Center);
-    let bar = row![text(current.caption).size(12).color(MUTED).width(Fill), bar]
+    let bar = row![text(current.caption.clone()).size(12).color(MUTED).width(Fill), bar]
         .spacing(10)
         .align_y(Center);
-    let picture = button(
-        container(image(showing).content_fit(ContentFit::Contain).width(Fill).height(Fill))
-            .padding(8)
-            .center(Fill)
-            .style(|_| well(LINE)),
-    )
-    .padding(0)
-    .width(Fill)
-    .height(Fill)
-    .style(button::text)
-    .on_press(Message::ExpandToggled);
-    let mut content = column![bar, picture].spacing(10).height(Fill);
+    let framed = |picture: PathBuf| -> Element<'_, Message> {
+        button(
+            container(image(picture).content_fit(ContentFit::Contain).width(Fill).height(Fill))
+                .padding(8)
+                .center(Fill)
+                .style(|_| well(LINE)),
+        )
+        .padding(0)
+        .width(Fill)
+        .height(Fill)
+        .style(button::text)
+        .on_press(Message::ExpandToggled)
+        .into()
+    };
+    let mut content = column![bar, pictures(app, &current, framed)].spacing(10).height(Fill);
     if shots.len() > 1 {
         content = content.push(filmstrip(app));
     }
     Some(content.into())
+}
+
+fn pictures<'a>(app: &App, shot: &Shot, framed: impl Fn(PathBuf) -> Element<'a, Message>) -> Element<'a, Message> {
+    let after = framed(app.frame().cloned().unwrap_or_else(|| shot.path.clone()));
+    let Some(before) = &shot.before else {
+        return after;
+    };
+    let before = framed(app.frame_before().cloned().unwrap_or_else(|| before.clone()));
+    let side = |label: &'a str, picture: Element<'a, Message>| column![text(label).size(12).color(MUTED), picture].spacing(6).width(Fill);
+    row![side("Before", before), side("After", after)].spacing(12).height(Fill).into()
 }
 
 fn lightbox(app: &App) -> Element<'_, Message> {
@@ -823,20 +840,20 @@ fn lightbox(app: &App) -> Element<'_, Message> {
     let Some(current) = shots.get(app.shot()).cloned() else {
         return space::horizontal().into();
     };
-    let showing = app.frame().cloned().unwrap_or_else(|| current.path.clone());
     let mut bar = row![
-        text(current.flow).size(15),
+        text(current.flow.clone()).size(15),
         text(format!("{} of {}", app.shot() + 1, shots.len())).size(12).color(MUTED),
         space::horizontal()
     ]
     .spacing(12)
     .align_y(Center);
     bar = playback(app, shots.len()).into_iter().fold(bar, Row::push);
+    let opens = |video: &PathBuf| Some(Message::Opened(video.to_string_lossy().into_owned()));
+    if let Some(video) = app.video_before() {
+        bar = bar.push(control("Open the video from before", opens(video)));
+    }
     if let Some(video) = app.video() {
-        bar = bar.push(control(
-            "Open the video",
-            Some(Message::Opened(video.to_string_lossy().into_owned())),
-        ));
+        bar = bar.push(control("Open the video", opens(video)));
     }
     bar = bar
         .push(control(
@@ -849,8 +866,12 @@ fn lightbox(app: &App) -> Element<'_, Message> {
                 .style(|_, status| solid(INK, status))
                 .on_press(Message::Escaped),
         );
-    let picture = container(image(showing).content_fit(ContentFit::Contain).width(Fill).height(Fill)).center(Fill);
-    let mut content = column![bar.spacing(6), picture].spacing(16).height(Fill);
+    let framed = |picture: PathBuf| -> Element<'_, Message> {
+        container(image(picture).content_fit(ContentFit::Contain).width(Fill).height(Fill))
+            .center(Fill)
+            .into()
+    };
+    let mut content = column![bar.spacing(6), pictures(app, &current, framed)].spacing(16).height(Fill);
     if shots.len() > 1 {
         content = content.push(container(filmstrip(app)).center_x(Fill));
     }

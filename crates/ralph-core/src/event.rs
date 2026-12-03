@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::compare::Sorted;
 use crate::flow::StepFailure;
 use crate::slice::{self, Slice};
-use crate::state::Demo;
+use crate::state::{Demo, Kind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -49,6 +49,8 @@ pub enum Event {
         branch: String,
         notes: String,
         demos: Vec<Demo>,
+        #[serde(default)]
+        kind: Kind,
     },
     SlicesPlanned {
         phase: String,
@@ -89,6 +91,8 @@ pub enum Event {
     DemoUploaded {
         flow: String,
         url: String,
+        #[serde(default)]
+        before: bool,
     },
     DifferencesFound {
         phase: String,
@@ -198,9 +202,12 @@ impl Event {
                 let listed: Vec<String> = findings.iter().map(|finding| format!("- {finding}")).collect();
                 format!("review round {round}: {} to address\n{}", findings.len(), listed.join("\n"))
             }
-            Event::ProposalMocked { branch, demos, .. } => {
+            Event::ProposalMocked { branch, demos, kind, .. } => {
                 let noun = if demos.len() == 1 { "recording" } else { "recordings" };
-                format!("proposal mocked on {branch} with {} {noun}", demos.len())
+                match kind {
+                    Kind::Feature => format!("proposal mocked on {branch} with {} {noun}", demos.len()),
+                    Kind::Fix => format!("problem shown on the code as it is with {} {noun}", demos.len()),
+                }
             }
             Event::SlicesPlanned { slices, .. } => format!("planned {} slices:\n{}", slices.len(), slice::describe(slices)),
             Event::SliceStarted { index, name, branch } => format!("slice {index} started: {name} (branch {branch})"),
@@ -238,7 +245,8 @@ impl Event {
                     .unwrap_or_default();
                 format!("{stopped}{}", demo.describe())
             }
-            Event::DemoUploaded { flow, url } => format!("demo of {flow} uploaded: {url}"),
+            Event::DemoUploaded { flow, url, before: false } => format!("demo of {flow} uploaded: {url}"),
+            Event::DemoUploaded { flow, url, before: true } => format!("demo of {flow} before the change uploaded: {url}"),
             Event::DifferencesFound { differences, .. } if differences.is_empty() => {
                 "no differences between before and after the change".to_owned()
             }

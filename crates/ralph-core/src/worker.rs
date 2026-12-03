@@ -24,7 +24,7 @@ use crate::process;
 use crate::profile::Profile;
 use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
-use crate::state::{Demo, SliceStatus};
+use crate::state::{Demo, Kind, SliceStatus};
 use crate::store::{self, RunStore};
 use crate::testing::{self, Scope, TestRunner};
 use crate::tour;
@@ -40,6 +40,7 @@ const SLICE_PAUSE: &str = "slice";
 const CHANGE: &str = "change";
 const BASE: &str = "base";
 const DEMO: &str = "demo";
+const DEMO_BEFORE: &str = "demo-before";
 const FLOWS_PATH: &str = ".ralph/flows";
 const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
@@ -1078,10 +1079,19 @@ impl Worker<'_> {
         let mut feedback: Option<String> = None;
         let mut repairs = 0;
         loop {
-            let notes = self
+            let written = self
                 .produce(brief, PROTOTYPE, Some(PROTOTYPE), feedback.as_deref(), artifacts)?
                 .unwrap_or_default();
-            git::commit_everything(brief.workdir, MOCK_COMMIT)?;
+            let (kind, notes) = Kind::read(&written);
+            let notes = notes.to_owned();
+            if kind == Kind::Fix {
+                if !git::diff_since(brief.workdir, brief.run_base)?.trim().is_empty() {
+                    self.note("undid the code the proposal changed: a fix is first shown on the code as it is")?;
+                }
+                git::restore(brief.workdir, brief.run_base)?;
+            } else {
+                git::commit_everything(brief.workdir, MOCK_COMMIT)?;
+            }
             if notes.trim_start().to_lowercase().starts_with(NOTHING_TO_SHOW) {
                 self.note(notes.trim())?;
                 return Ok(Vec::new());
@@ -1097,7 +1107,7 @@ impl Worker<'_> {
                     .iter()
                     .any(|path| Path::new(path).file_stem().is_some_and(|stem| stem.to_string_lossy() == flow.name))
             });
-            let recorded = self.record(brief, environment, &flows, PROTOTYPE)?;
+            let recorded = self.record(brief, environment, &flows, PROTOTYPE, CHANGE, brief.workdir)?;
             let broken = recorded
                 .iter()
                 .find_map(|(demo, failure)| failure.as_ref().map(|failure| (demo.flow.clone(), failure)));
@@ -1107,19 +1117,33 @@ impl Worker<'_> {
                     "the flow {flow} stopped at step {}, {}: {}; sending it back",
                     failure.step, failure.description, failure.message
                 ))?;
+                let (on, fix) = match kind {
+                    Kind::Feature => ("against the mock", "Fix the mock or the flow so the whole flow passes."),
+                    Kind::Fix => (
+                        "on the code as it is",
+                        "Fix the flow so that all of it passes while the problem is still there: wait for what is on the page both before and after the fix, never for the wrong value itself.",
+                    ),
+                };
                 feedback = Some(format!(
-                    "Ralph replayed the flow {flow} against the mock and it stopped at step {}, {}: {}. Fix the mock or the flow so the whole flow passes.",
+                    "Ralph replayed the flow {flow} {on} and it stopped at step {}, {}: {}. {fix}",
                     failure.step, failure.description, failure.message
                 ));
                 continue;
             }
             let demos: Vec<Demo> = recorded.into_iter().map(|(demo, _)| demo).collect();
-            artifacts.insert(
-                PROTOTYPE.to_owned(),
-                format!("{}\n\nThe mock's code is on the branch {branch}.", notes.trim()),
-            );
+            let (kept, unrecorded) = match kind {
+                Kind::Feature => (
+                    format!("The mock's code is on the branch {branch}."),
+                    format!("Nothing was recorded. The mock is on the branch `{branch}`."),
+                ),
+                Kind::Fix => (
+                    "No code was changed for this: the recording shows the problem on the code as it is.".to_owned(),
+                    "Nothing was recorded.".to_owned(),
+                ),
+            };
+            artifacts.insert(PROTOTYPE.to_owned(), format!("{}\n\n{kept}", notes.trim()));
             let content = if demos.is_empty() {
-                format!("{}\n\nNothing was recorded. The mock is on the branch `{branch}`.", notes.trim())
+                format!("{}\n\n{unrecorded}", notes.trim())
             } else {
                 notes.trim().to_owned()
             };
@@ -1128,6 +1152,7 @@ impl Worker<'_> {
                 branch: branch.to_owned(),
                 notes: notes.clone(),
                 demos,
+                kind,
             })?;
             if !approve {
                 return Ok(written);
@@ -1332,46 +1357,63 @@ impl Worker<'_> {
     fn demo_section(&self, demos: &[Demo], upload: Option<&[String]>, workdir: &Path) -> std::result::Result<Option<String>, Stop> {
         let mut sections = Vec::new();
         for demo in demos {
-            let mut parts = Vec::new();
-            if let (Some(file), Some((program, args))) = (demo.shareable(), upload.and_then(<[String]>::split_first)) {
-                let place = file.to_string_lossy();
-                let ran = Command::new(program)
-                    .args(args.iter().map(|arg| arg.replace("{file}", &place)))
-                    .current_dir(workdir)
-                    .stdin(Stdio::null())
-                    .output();
-                let printed = ran
-                    .as_ref()
-                    .map(|ran| String::from_utf8_lossy(&ran.stdout).into_owned())
-                    .unwrap_or_default();
-                let url = printed.lines().rev().map(str::trim).find(|line| line.contains("://"));
-                match (ran.is_ok_and(|ran| ran.status.success()), url) {
-                    (true, Some(url)) => {
-                        self.emit(Event::DemoUploaded {
-                            flow: demo.flow.clone(),
-                            url: url.to_owned(),
-                        })?;
-                        let picture = file.extension().is_some_and(|extension| extension == "png");
-                        parts.push(if picture {
-                            format!("![{}]({url})", demo.flow)
-                        } else {
-                            url.to_owned()
-                        });
-                    }
-                    _ => self.note(&format!(
-                        "the demo of {} was not uploaded: {program} failed or printed no link",
-                        demo.flow
-                    ))?,
-                }
-            }
-            if let Some(transcript) = demo.transcript.as_ref().and_then(|path| std::fs::read_to_string(path).ok()) {
-                parts.push(format!("```text\n{}\n```", process::tail(&transcript, OUTPUT_TAIL_LINES)));
-            }
-            if !parts.is_empty() {
-                sections.push(format!("### {}\n\n{}", demo.flow, parts.join("\n\n")));
+            let after = self.shared(demo, false, upload, workdir)?;
+            let before = match &demo.before {
+                Some(before) => self.shared(before, true, upload, workdir)?,
+                None => Vec::new(),
+            };
+            let labelled = |label: &str, parts: &[String]| (!parts.is_empty()).then(|| format!("**{label}**\n\n{}", parts.join("\n\n")));
+            let shown = if before.is_empty() {
+                after.join("\n\n")
+            } else {
+                let pair: Vec<String> = labelled("Before", &before).into_iter().chain(labelled("After", &after)).collect();
+                pair.join("\n\n")
+            };
+            if !shown.is_empty() {
+                sections.push(format!("### {}\n\n{shown}", demo.flow));
             }
         }
         Ok((!sections.is_empty()).then(|| format!("\n## Demo\n\n{}\n", sections.join("\n\n"))))
+    }
+
+    fn shared(&self, demo: &Demo, before: bool, upload: Option<&[String]>, workdir: &Path) -> std::result::Result<Vec<String>, Stop> {
+        let mut parts = Vec::new();
+        let named = if before {
+            format!("{} before the change", demo.flow)
+        } else {
+            demo.flow.clone()
+        };
+        if let (Some(file), Some((program, args))) = (demo.shareable(), upload.and_then(<[String]>::split_first)) {
+            let place = file.to_string_lossy();
+            let ran = Command::new(program)
+                .args(args.iter().map(|arg| arg.replace("{file}", &place)))
+                .current_dir(workdir)
+                .stdin(Stdio::null())
+                .output();
+            let printed = ran
+                .as_ref()
+                .map(|ran| String::from_utf8_lossy(&ran.stdout).into_owned())
+                .unwrap_or_default();
+            let url = printed.lines().rev().map(str::trim).find(|line| line.contains("://"));
+            match (ran.is_ok_and(|ran| ran.status.success()), url) {
+                (true, Some(url)) => {
+                    self.emit(Event::DemoUploaded {
+                        flow: demo.flow.clone(),
+                        url: url.to_owned(),
+                        before,
+                    })?;
+                    let picture = file.extension().is_some_and(|extension| extension == "png");
+                    parts.push(if picture { format!("![{named}]({url})") } else { url.to_owned() });
+                }
+                _ => self.note(&format!(
+                    "the demo of {named} was not uploaded: {program} failed or printed no link"
+                ))?,
+            }
+        }
+        if let Some(transcript) = demo.transcript.as_ref().and_then(|path| std::fs::read_to_string(path).ok()) {
+            parts.push(format!("```text\n{}\n```", process::tail(&transcript, OUTPUT_TAIL_LINES)));
+        }
+        Ok(parts)
     }
 
     fn until_passing(
@@ -1427,6 +1469,7 @@ impl Worker<'_> {
         let phase = brief.phase;
         let accepted_path = store::state_dir(&self.workspace.repo).join(ACCEPTED_FILE);
         let mut before: Option<(Vec<Flow>, Vec<Replayed>)> = None;
+        let mut shown_before: Option<(Vec<Flow>, Vec<Demo>)> = None;
         let mut attempt = 0;
         loop {
             let mut after = Vec::new();
@@ -1475,7 +1518,7 @@ impl Worker<'_> {
                 differences: found,
             })?;
             let reviewing = checks.wait;
-            let demos = self.demo_phase(brief, checks.environment)?;
+            let demos = self.demo_phase(brief, checks.environment, base_dir, &mut shown_before)?;
             let toured = if reviewing { self.tour(brief, artifacts)? } else { None };
             if new.is_empty() && toured.is_none() {
                 return Ok(());
@@ -1699,7 +1742,13 @@ impl Worker<'_> {
         Ok(replayed)
     }
 
-    fn demo_phase(&self, brief: &Brief<'_>, environment: Option<&EnvConfig>) -> std::result::Result<Vec<Demo>, Stop> {
+    fn demo_phase(
+        &self,
+        brief: &Brief<'_>,
+        environment: Option<&EnvConfig>,
+        base_dir: &Path,
+        shown_before: &mut Option<(Vec<Flow>, Vec<Demo>)>,
+    ) -> std::result::Result<Vec<Demo>, Stop> {
         let changed = self.changed_flows(brief)?;
         let is_changed = |flow: &Flow| {
             changed
@@ -1712,8 +1761,17 @@ impl Worker<'_> {
             self.note("skipped: the run added or changed no flows, and none is marked demo = true")?;
             return Ok(Vec::new());
         }
+        if shown_before.as_ref().is_none_or(|(known, _)| *known != flows) {
+            let recorded = self.record(brief, environment, &flows, DEMO_BEFORE, BASE, base_dir)?;
+            *shown_before = Some((flows.clone(), recorded.into_iter().map(|(demo, _)| demo).collect()));
+        }
+        let before = shown_before.as_ref().map(|(_, demos)| demos.as_slice()).unwrap_or_default();
         let mut demos = Vec::new();
-        for (demo, failure) in self.record(brief, environment, &flows, DEMO)? {
+        for (mut demo, failure) in self.record(brief, environment, &flows, DEMO, CHANGE, brief.workdir)? {
+            let earlier = before
+                .iter()
+                .find(|before| before.flow == demo.flow && before.shows_something() && !before.shows_the_same_as(&demo));
+            demo.before = earlier.cloned().map(Box::new);
             demos.push(demo.clone());
             self.emit(Event::DemoRecorded {
                 phase: brief.phase.to_owned(),
@@ -1730,13 +1788,14 @@ impl Worker<'_> {
         environment: Option<&EnvConfig>,
         flows: &[Flow],
         folder: &str,
+        target: &str,
+        workdir: &Path,
     ) -> std::result::Result<Vec<(Demo, Option<flow::StepFailure>)>, Stop> {
         if flows.is_empty() {
             return Ok(Vec::new());
         }
-        let workdir = brief.workdir;
         let running = match environment {
-            Some(config) => Some(self.start_environment(brief, config, CHANGE, workdir)?),
+            Some(config) => Some(self.start_environment(brief, config, target, workdir)?),
             None => None,
         };
         let target = flow::Target {
@@ -1770,6 +1829,7 @@ impl Worker<'_> {
                 transcript: recording.transcript,
                 video,
                 url: None,
+                before: None,
             };
             recorded.push((demo, recording.replay.failure));
         }
@@ -2172,7 +2232,14 @@ impl Worker<'_> {
 fn demo_plan(demos: &[Demo], upload: Option<&[String]>) -> Option<String> {
     let lines: Vec<String> = demos
         .iter()
-        .filter_map(|demo| {
+        .flat_map(|demo| {
+            demo.before
+                .as_deref()
+                .map(|before| ("Before the change", before))
+                .into_iter()
+                .chain([("Demo", demo)])
+        })
+        .filter_map(|(label, demo)| {
             let program = upload.and_then(<[String]>::first);
             let uploading = demo.shareable().zip(program).map(|(file, program)| {
                 let name = file.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
@@ -2183,7 +2250,7 @@ fn demo_plan(demos: &[Demo], upload: Option<&[String]>) -> Option<String> {
                 .as_ref()
                 .map(|_| "what its commands printed will be added".to_owned());
             let parts: Vec<String> = uploading.into_iter().chain(printing).collect();
-            (!parts.is_empty()).then(|| format!("Demo: {}: {}", demo.flow, parts.join("; ")))
+            (!parts.is_empty()).then(|| format!("{label}: {}: {}", demo.flow, parts.join("; ")))
         })
         .collect();
     (!lines.is_empty()).then(|| format!("In the last pull request's description:\n{}", lines.join("\n")))
@@ -2194,10 +2261,12 @@ fn with_demo(demos: &[Demo], tour: String) -> String {
         return tour;
     }
     let flows: Vec<String> = demos.iter().map(|demo| format!("- {}", demo.flow)).collect();
-    format!(
-        "## {DEMO_STOP}\n\nRecorded against the real code:\n\n{}\n\n{tour}",
-        flows.join("\n")
-    )
+    let recorded = if demos.iter().any(|demo| demo.before.is_some()) {
+        "Recorded before the change and against the real code"
+    } else {
+        "Recorded against the real code"
+    };
+    format!("## {DEMO_STOP}\n\n{recorded}:\n\n{}\n\n{tour}", flows.join("\n"))
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {

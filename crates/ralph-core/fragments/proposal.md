@@ -1,9 +1,22 @@
-You are mocking up the change below so that the person who asked for it can see it working before any real code is written. You are on a branch made only for this mock; it will never be merged. Work only in the current directory.
+You are showing the person who asked for the change below what it is about, in the running application, before any real code is written. You are on a branch made only for this; it will never be merged. Work only in the current directory.
 
 {% include "task" %}
 {% include "repo-context" %}
 
-## What to do
+## First decide what kind of change this is
+
+- **A fix**: the application already does this, and does it wrong. The person needs to see the problem as it is today, so that they can confirm it is the one they mean.
+- **Something new**: the application does not do this yet. The person needs to see it working.
+
+Decide from the task and from what the application does now. A task that changes how something existing behaves because that behaviour is wrong is a fix; one that adds or redesigns something is new.
+
+## For a fix: show the problem
+
+Change no code. Ralph discards anything you change apart from the flow.
+
+Write the flow that walks to the problem, as `.ralph/flows/<short-name>.toml`: the steps a person takes from opening the application to the place where it goes wrong, ending on a `snapshot` of that place. Ralph records this flow on the code as it is, and the person judges whether it shows the problem. It records the same flow again after the fix and shows the two side by side, so every step must pass both while the problem is there and once it is fixed. Wait for what is on the page either way, such as a heading or a label, and never for the wrong value itself or for the value the fix will give. If the problem only shows with certain data, add that data with the flow's own steps or to the sample data the application starts with.
+
+## For something new: mock it
 
 Make the change appear to work in the running application as fast as you can:
 
@@ -11,11 +24,33 @@ Make the change appear to work in the running application as fast as you can:
 - fake what is slow to build: hardcoded data, no storage, no network, no edge cases, no tests, no clean-up;
 - where the task leaves something open, pick the most likely answer and carry on. Do not stop to ask.
 
-Then write the flow that shows it off, as `.ralph/flows/<short-name>.toml`: the steps a person would take to use the change, from opening the application to seeing the result. Ralph replays this flow and records it as the demo the person judges, and later replays the same flow against the real code, so it is also the acceptance test. Use text and labels a person sees over internal selectors, and wait for what should appear before going on. For a change with nothing to look at in a browser, use `run` steps that show its output.
+Then write the flow that shows it off, as `.ralph/flows/<short-name>.toml`: the steps a person would take to use the change, from opening the application to seeing the result. Ralph replays this flow and records it as the demo the person judges, and later replays the same flow against the real code, so it is also the acceptance test. Commit the mock.
+
+## The flow
+
+Use text and labels a person sees over internal selectors, and wait for what should appear before going on. For a change with nothing to look at in a browser, use `run` steps that show its output.
 
 {% include "flows" %}
 
-Commit the mock. Then write notes to `{{ artifact_path }}` with exactly these headings:
+## The notes
+
+Write notes to `{{ artifact_path }}`. The first line is `Kind: fix` or `Kind: new`, then exactly these headings.
+
+For a fix:
+
+## What you will see
+
+Two or three sentences on where the recording shows the problem and what is wrong there.
+
+## What I assumed
+
+One line for every choice you made that the task did not settle.
+
+## What the fix will change
+
+One line for each thing that will look or behave differently once it is fixed.
+
+For something new:
 
 ## What you will see
 
@@ -34,7 +69,7 @@ If there is truly nothing a recording could show, write only `Nothing to show: <
 
 ## Requested changes
 
-The proposal was sent back. Change the mock and the flow, commit the mock, and rewrite the notes.
+This was sent back. Decide again what kind of change it is, change the flow, and the mock if there is one, and rewrite the notes.
 
 Feedback: {{ feedback }}
 {% endif %}
