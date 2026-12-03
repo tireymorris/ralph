@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 const FILES: &str = "{files}";
 const FOLDERS: &str = "{dirs}";
+const LINES: &str = "{lines}";
+/// More changed lines than this in one file run the whole file instead.
+const MOST_LINES: usize = 40;
 const SCOPED: &str = r"\{files(?::([^}]*))?\}";
 const PROSE: [&str; 5] = ["md", "markdown", "txt", "rst", "adoc"];
 
@@ -18,6 +21,8 @@ pub struct TestRunner {
     pub near: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +32,24 @@ pub struct Selected {
     pub written: Vec<String>,
     pub mapped: Vec<String>,
     pub folders: Vec<String>,
+    pub places: Vec<String>,
 }
 
 impl Selected {
     pub fn describe(&self) -> String {
+        if !self.places.is_empty() {
+            let places = if self.places.len() == 1 {
+                "1 place".to_owned()
+            } else {
+                format!("{} places", self.places.len())
+            };
+            return format!(
+                "{}: {places} the change wrote or edited in {} ({})",
+                self.runner,
+                counted(self.written.len()),
+                self.places.join(", ")
+            );
+        }
         let mut parts = Vec::new();
         if !self.written.is_empty() {
             parts.push(format!(
@@ -71,6 +90,9 @@ impl TestRunner {
         }
         if !self.run.contains(FILES) && !self.run.contains(FOLDERS) {
             return named(format!("`run` must contain {FILES} or {FOLDERS}"));
+        }
+        if self.at.as_ref().is_some_and(|at| !at.contains(LINES)) {
+            return named(format!("`at` must contain {LINES}"));
         }
         None
     }
@@ -148,6 +170,57 @@ pub fn is_test(runners: &[TestRunner], file: &Path) -> bool {
     runners.iter().any(|runner| runner.is_test(file))
 }
 
+/// The tests a change wrote, run where it wrote them: a runner with `at` is given the
+/// `file:line` places the change added or changed, and runs any other file, new or not,
+/// whole. `added` gives the lines of a file the change added, empty for a new file.
+pub fn select_written(
+    runners: &[TestRunner],
+    changed: &[PathBuf],
+    added: &dyn Fn(&Path) -> Vec<u32>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Vec<Selected> {
+    let mut selected = Vec::new();
+    for runner in runners {
+        let tests = Globs::new(&runner.files);
+        let written: Vec<&PathBuf> = changed.iter().filter(|file| tests.matches(file) && exists(file)).collect();
+        let mut whole = Vec::new();
+        let mut placed = Vec::new();
+        let mut places = Vec::new();
+        for file in written {
+            let lines = runner.at.as_ref().map(|_| added(file)).unwrap_or_default();
+            if lines.is_empty() || lines.len() > MOST_LINES {
+                whole.push(file);
+                continue;
+            }
+            let name = file.to_string_lossy();
+            places.extend(lines.iter().map(|line| format!("{name}:{line}")));
+            placed.push(name.into_owned());
+        }
+        if let (Some(at), false) = (&runner.at, places.is_empty()) {
+            selected.push(Selected {
+                runner: runner.name.clone(),
+                command: at.replace(LINES, &quoted(&places)),
+                written: placed,
+                mapped: Vec::new(),
+                folders: Vec::new(),
+                places,
+            });
+        }
+        if !whole.is_empty() {
+            let files = named(whole.into_iter());
+            selected.push(Selected {
+                runner: runner.name.clone(),
+                command: runner.command(&files, exists),
+                folders: runner.folders(&files, exists),
+                written: files,
+                mapped: Vec::new(),
+                places: Vec::new(),
+            });
+        }
+    }
+    selected
+}
+
 pub fn select(runners: &[TestRunner], changed: &[PathBuf], mapped: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Vec<Selected> {
     let mut selected = Vec::new();
     for runner in runners {
@@ -167,6 +240,7 @@ pub fn select(runners: &[TestRunner], changed: &[PathBuf], mapped: &[PathBuf], e
             folders: runner.folders(&files, exists),
             written,
             mapped,
+            places: Vec::new(),
         });
     }
     selected

@@ -2039,7 +2039,11 @@ impl Worker<'_> {
         let exists = |file: &Path| brief.workdir.join(file).exists();
         let runners = &brief.profile.tests;
         let selected = match gate.expect {
-            Expect::Fail => testing::select(runners, &git::changed_files(brief.workdir, brief.base, ".")?, &[], &exists),
+            Expect::Fail => {
+                let changed = git::changed_files(brief.workdir, brief.base, ".")?;
+                let added = |file: &Path| git::added_lines(brief.workdir, brief.base, file).unwrap_or_default();
+                testing::select_written(runners, &changed, &added, &exists)
+            }
             Expect::Pass => {
                 if let Some(failure) = self.untested(brief)? {
                     return Ok(Some(failure));

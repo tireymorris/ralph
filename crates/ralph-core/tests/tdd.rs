@@ -179,6 +179,47 @@ fn only_the_tests_a_change_wrote_and_the_ones_an_agent_found_to_exercise_it_are_
     assert_eq!(maps, 1, "the map is made once and kept while the change touches nothing new");
 }
 
+const PLACED: &str = "[[tests]]\nname = \"shell\"\nfiles = [\"tests/*.sh\"]\nrun = \"test -f done.txt && ls {files}\"\nat = \"test -f done.txt && echo {lines}\"\n";
+
+fn started(events: &[Event], phase: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::CheckStarted { phase: started, run, .. } if started == phase => Some(run.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn red_runs_only_the_lines_a_change_wrote_in_an_existing_test_file_and_a_new_test_file_whole() {
+    let repo = git_repo();
+    configure(repo.path(), PLACED);
+    test_file(repo.path(), "old.sh", "true\n\ntrue\n");
+    commit_tests(repo.path());
+    let runner = MockRunner::with_lines(["x"])
+        .touching_when(TESTS_PROMPT, "tests/old.sh")
+        .touching_when(TESTS_PROMPT, "tests/new.sh")
+        .touching_when(IMPLEMENT_PROMPT, "done.txt");
+
+    let (state, events) = run_to_end(repo.path(), &runner);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert_eq!(
+        started(&events, "red"),
+        ["test -f done.txt && echo 'tests/old.sh:1'", "test -f done.txt && ls 'tests/new.sh'"]
+    );
+    assert!(noted(
+        &events,
+        "testing with shell: 1 place the change wrote or edited in 1 test file (tests/old.sh:1)"
+    ));
+    assert_eq!(
+        started(&events, "checks"),
+        ["test -f done.txt && ls 'tests/old.sh' 'tests/new.sh'"],
+        "the checks run whole files"
+    );
+}
+
 #[test]
 fn a_change_whose_checks_ran_no_test_says_so() {
     let repo = git_repo();

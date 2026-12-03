@@ -241,6 +241,7 @@ fn runner(name: &str, files: &[&str], run: &str) -> TestRunner {
         run: run.to_owned(),
         near: None,
         example: None,
+        at: None,
     }
 }
 
@@ -251,19 +252,25 @@ fn mentions(repo: &Path, files: &[&str], word: &str) -> bool {
 
 fn detect_rspec(repo: &Path) -> Option<TestRunner> {
     let used = repo.join(".rspec").is_file() || repo.join("spec").is_dir();
-    (repo.join("Gemfile").is_file() && used).then(|| runner("rspec", &["spec/**/*_spec.rb"], "bundle exec rspec {files}"))
+    (repo.join("Gemfile").is_file() && used).then(|| TestRunner {
+        at: Some("bundle exec rspec {lines}".to_owned()),
+        ..runner("rspec", &["spec/**/*_spec.rb"], "bundle exec rspec {files}")
+    })
 }
 
 fn detect_minitest(repo: &Path) -> Option<TestRunner> {
     if !repo.join("Gemfile").is_file() || !repo.join("test").is_dir() {
         return None;
     }
-    let run = if repo.join("bin/rails").is_file() {
-        "bin/rails test {files}"
-    } else {
-        "bundle exec ruby -Itest -Ilib -e 'ARGV.each { |file| require File.expand_path(file) }' {files}"
-    };
-    Some(runner("minitest", &["test/**/*_test.rb", "test/**/test_*.rb"], run))
+    let files = ["test/**/*_test.rb", "test/**/test_*.rb"];
+    if repo.join("bin/rails").is_file() {
+        return Some(TestRunner {
+            at: Some("bin/rails test {lines}".to_owned()),
+            ..runner("minitest", &files, "bin/rails test {files}")
+        });
+    }
+    let run = "bundle exec ruby -Itest -Ilib -e 'ARGV.each { |file| require File.expand_path(file) }' {files}";
+    Some(runner("minitest", &files, run))
 }
 
 fn detect_cargo_tests(repo: &Path) -> Option<TestRunner> {

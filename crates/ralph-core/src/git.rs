@@ -111,6 +111,37 @@ pub fn diff_since(dir: &Path, base: &str) -> Result<String> {
     git(dir, &["diff", "--no-color", "--no-ext-diff", "--find-renames", base])
 }
 
+/// The lines of `file` the commits since `base` added or changed, leaving out blank ones; empty
+/// when the file is new or only lost lines.
+pub fn added_lines(dir: &Path, base: &str, file: &Path) -> Result<Vec<u32>> {
+    let file = file.to_string_lossy();
+    let diff = git(dir, &["diff", "--no-color", "--no-ext-diff", "--unified=0", base, "--", &file])?;
+    Ok(lines_added(&diff))
+}
+
+fn lines_added(diff: &str) -> Vec<u32> {
+    let mut added = Vec::new();
+    let mut next = None;
+    for line in diff.lines() {
+        if line == "--- /dev/null" {
+            return Vec::new();
+        }
+        if let Some(hunk) = line.strip_prefix("@@ ") {
+            next = hunk
+                .split_whitespace()
+                .find_map(|range| range.strip_prefix('+'))
+                .and_then(|range| range.split(',').next())
+                .and_then(|start| start.parse::<u32>().ok());
+        } else if let (Some(number), Some(text)) = (next, line.strip_prefix('+')) {
+            if !text.trim().is_empty() {
+                added.push(number);
+            }
+            next = Some(number + 1);
+        }
+    }
+    added
+}
+
 pub fn snapshot(dir: &Path) -> Result<String> {
     Ok(format!(
         "{}\n{}",

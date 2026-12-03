@@ -47,6 +47,7 @@ lint = "bin/lint --quiet {files: **/*.rb}"
 name = "rspec"
 files = ["spec/**/*_spec.rb"]              # which files are its tests
 run = "bundle exec rspec {files}"          # runs the test files Ralph puts in place of {files}
+at = "bundle exec rspec {lines}"           # optional: runs just the tests at the `file:line` places in {lines}
 example = "spec/models/cart_spec.rb"       # a quick test file that passes, to try the runner on
 ```
 
@@ -74,6 +75,7 @@ Write a `[[tests]]` entry for a runner that is missing, or to replace a detected
 - `files`: globs, from the top of the repository, for the files that hold this runner's tests, at every level: unit, integration and end-to-end, if one command runs them all.
 - `run`: the command. Put `{files}` where the test files go; it must work for one file and for many. For a runner that tests a folder or a package at a time instead, put `{dirs}` there, as in `go test {dirs}`; Ralph fills it with the folder of each test file, written like `./cart`.
 - `example`: one existing test file that passes and is quick, which Ralph runs to try the runner. Without it Ralph picks a file itself.
+- `at`: optional. A command that runs only the tests at given lines, with `{lines}` where Ralph puts `file:line` places such as `spec/cart_spec.rb:42`. Before a slice's code is written, Ralph checks that the tests it just wrote fail, and with `at` it runs only the lines that slice added to an existing test file, not the whole file. Write it only for a runner that runs the test or group around any line it is given, as `bundle exec rspec {lines}` and `bin/rails test {lines}` do. Leave it out for a runner that matches only the line a test starts on or cannot take a line at all; Ralph then runs the whole file.
 - `near`: optional, with `{dirs}` only. A file name such as `Cargo.toml`; Ralph then gives the nearest folder above each file that holds it, instead of the file's own folder.
 
 Any stack works: all Ralph needs is a command that runs the tests in the files or folders it names. If the repository has tests and none of this fits how they are run, 
