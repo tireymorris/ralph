@@ -29,3 +29,7 @@ snapshot = "listed"       # optional: keeps the command's output
 ```
 
 Snapshot what a person would check, after waiting for it to appear. Commands see `RALPH_URL` and `RALPH_PORT` when the repository configures an environment.
+{% if private_flows %}
+
+This repository keeps `.ralph/` out of git. Write flow files there as usual, but never commit them and never `git add -f` them; Ralph carries them along itself.
+{% endif %}

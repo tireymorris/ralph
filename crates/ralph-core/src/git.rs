@@ -127,6 +127,14 @@ pub fn changed_files(dir: &Path, base: &str, within: &str) -> Result<Vec<PathBuf
     Ok(tracked.lines().chain(untracked.lines()).map(PathBuf::from).collect())
 }
 
+pub fn is_ignored(dir: &Path, path: &str) -> bool {
+    git(dir, &["check-ignore", "-q", path]).is_ok()
+}
+
+pub fn show(dir: &Path, branch: &str, path: &str) -> Result<String> {
+    git(dir, &["show", &format!("{branch}:{path}")])
+}
+
 pub fn take_from(dir: &Path, branch: &str, paths: &[String]) -> Result<()> {
     let mut args = vec!["checkout", branch, "--"];
     args.extend(paths.iter().map(String::as_str));

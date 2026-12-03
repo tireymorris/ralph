@@ -39,6 +39,7 @@ const CHANGE: &str = "change";
 const BASE: &str = "base";
 const DEMO: &str = "demo";
 const FLOWS_PATH: &str = ".ralph/flows";
+const FLOW_PROBE: &str = ".ralph/flows/probe.toml";
 const DIFFERENCES: &str = "differences";
 const VERIFICATION: &str = "verification";
 const TOUR: &str = "tour";
@@ -141,6 +142,7 @@ impl Brief<'_> {
             "branch": self.branch,
             "artifact_path": artifact_path,
             "flows": self.flows,
+            "private_flows": git::is_ignored(self.workdir, FLOW_PROBE),
             "artifact": artifact_path.and_then(Path::file_stem).and_then(|stem| stem.to_str()),
             "artifacts": artifacts,
             "feedback": feedback,
@@ -249,6 +251,10 @@ impl Worker<'_> {
                 let branch = format!("ralph/{}", self.id);
                 let base = git::head(&self.workspace.repo)?;
                 git::add_worktree(&self.workspace.repo, &workdir, &branch)?;
+                if git::is_ignored(&workdir, FLOW_PROBE) {
+                    copy_flows(&self.workspace.repo, &workdir)
+                        .map_err(|error| Stop::Failed(format!("could not copy the flows: {error}")))?;
+                }
                 self.emit(Event::WorktreeCreated {
                     path: workdir.clone(),
                     branch: branch.clone(),
@@ -329,7 +335,21 @@ impl Worker<'_> {
                 self.run_phase(&mut session, &phase, None)?;
             }
         }
+        if git::is_ignored(&session.workdir, FLOW_PROBE) && !differing_flows(&self.workspace.repo, &session.workdir).is_empty() {
+            copy_flows(&session.workdir, &self.workspace.repo)
+                .map_err(|error| Stop::Failed(format!("could not keep the flows: {error}")))?;
+            self.note("this repository keeps .ralph out of git, so the flows were copied to .ralph/flows in your checkout")?;
+        }
         Ok(())
+    }
+
+    fn changed_flows(&self, brief: &Brief<'_>) -> std::result::Result<Vec<PathBuf>, Stop> {
+        let mut changed = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?;
+        if git::is_ignored(brief.workdir, FLOW_PROBE) {
+            let unseen = differing_flows(&self.workspace.repo, brief.workdir);
+            changed.extend(unseen.into_iter().filter(|path| !changed.contains(path)).collect::<Vec<_>>());
+        }
+        Ok(changed)
     }
 
     fn setup_phase(&self, session: &mut Session, hint: &str) -> std::result::Result<(), Stop> {
@@ -795,9 +815,18 @@ impl Worker<'_> {
         if flows.is_empty() {
             return Ok(());
         }
-        git::take_from(brief.workdir, &branch, &flows)?;
-        let paths: Vec<&str> = flows.iter().map(String::as_str).collect();
-        git::commit_only(brief.workdir, &paths, PROPOSAL_COMMIT)?;
+        if git::is_ignored(brief.workdir, FLOW_PROBE) {
+            for path in &flows {
+                let file = brief.workdir.join(path);
+                if let Some(text) = git::show(brief.workdir, &branch, path).ok().filter(|_| !file.exists()) {
+                    std::fs::write(&file, format!("{text}\n")).map_err(|error| Stop::Failed(format!("{}: {error}", file.display())))?;
+                }
+            }
+        } else {
+            git::take_from(brief.workdir, &branch, &flows)?;
+            let paths: Vec<&str> = flows.iter().map(String::as_str).collect();
+            git::commit_only(brief.workdir, &paths, PROPOSAL_COMMIT)?;
+        }
         self.note(&format!("kept {} for the real change to pass", flows.join(", ")))
     }
 
@@ -820,7 +849,8 @@ impl Worker<'_> {
                 self.note(notes.trim())?;
                 return Ok(Vec::new());
             }
-            let written: Vec<String> = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?
+            let written: Vec<String> = self
+                .changed_flows(brief)?
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect();
@@ -1421,7 +1451,7 @@ impl Worker<'_> {
     }
 
     fn demo_phase(&self, brief: &Brief<'_>, environment: Option<&EnvConfig>) -> std::result::Result<Vec<Demo>, Stop> {
-        let changed = git::changed_files(brief.workdir, brief.run_base, FLOWS_PATH)?;
+        let changed = self.changed_flows(brief)?;
         let is_changed = |flow: &Flow| {
             changed
                 .iter()
@@ -1706,4 +1736,35 @@ fn with_environment(config: &str, environment: &str) -> String {
     let kept = kept.trim_end();
     let gap = if kept.is_empty() { "" } else { "\n\n" };
     format!("{kept}{gap}[env]\n{}\n", environment.trim_end())
+}
+
+fn flow_files(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(flow::flows_dir(dir)).into_iter().flatten();
+    let mut files: Vec<PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect();
+    files.retain(|path| path.extension().is_some_and(|extension| extension == "toml"));
+    files.sort();
+    files
+}
+
+fn copy_flows(from: &Path, to: &Path) -> std::io::Result<()> {
+    let files = flow_files(from);
+    if !files.is_empty() {
+        std::fs::create_dir_all(flow::flows_dir(to))?;
+    }
+    for file in files {
+        if let Some(name) = file.file_name() {
+            std::fs::copy(&file, flow::flows_dir(to).join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn differing_flows(repo: &Path, workdir: &Path) -> Vec<PathBuf> {
+    let differs = |file: &PathBuf| {
+        let kept = file.file_name().map(|name| flow::flows_dir(repo).join(name));
+        let same = kept.is_some_and(|kept| std::fs::read(kept).ok() == std::fs::read(file).ok());
+        !same
+    };
+    let named = |file: PathBuf| file.file_name().map(|name| Path::new(FLOWS_PATH).join(name));
+    flow_files(workdir).into_iter().filter(differs).filter_map(named).collect()
 }

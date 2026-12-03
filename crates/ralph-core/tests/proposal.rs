@@ -166,3 +166,39 @@ fn a_proposal_that_recorded_nothing_says_so_and_names_its_branch() {
         "{content}"
     );
 }
+
+#[test]
+fn a_repository_that_keeps_ralph_out_of_git_still_gets_its_flow_recorded_and_kept() {
+    let repo = git_repo();
+    fs::write(repo.path().join(".gitignore"), ".ralph/\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "ignore ralph"]);
+    let runner = mocking();
+    let (engine, run, state) = start(repo.path(), &runner);
+
+    let proposal = state.proposal.as_ref().unwrap();
+    assert_eq!(proposal.demos.len(), 1, "{:?}", state.error);
+    let implement = runner.prompts().into_iter().find(|prompt| prompt.contains("mocking up")).unwrap();
+    assert!(implement.contains("never `git add -f` them"), "{implement}");
+
+    approve(&engine, &run);
+    let state = approve(&engine, &run);
+    assert_eq!(approval(&state).0, "tour");
+    assert_eq!(state.demos.len(), 1);
+    let state = approve(&engine, &run);
+
+    assert_eq!(state.status, Status::Completed, "{:?}", state.error);
+    assert_eq!(fs::read_to_string(repo.path().join(".ralph/flows/notes.toml")).unwrap(), FLOW);
+    let worktree = state.worktree.unwrap();
+    let tracked = String::from_utf8(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&worktree)
+            .args(["ls-files", ".ralph"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(tracked, "", "nothing under .ralph is committed");
+}
