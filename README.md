@@ -75,11 +75,10 @@ command = ["my-agent", "--yes"]
 [commands]                            # override or add to the detected commands
 lint = "bin/lint --quiet"
 
-[[tests]]                             # how to run test files Ralph names; detected for RSpec, Vitest, Jest and pytest
+[[tests]]                             # how to run the tests Ralph names; Set up writes what detection misses
 name = "rspec"
 files = ["spec/**/*_spec.rb"]
-run = "bundle exec rspec {files}"
-pairs = [{ source = "app/{path}.rb", test = "spec/{path}_spec.rb" }]
+run = "bundle exec rspec {files}"     # or {dirs} for a runner that tests a folder or package at a time
 
 [context]
 files = ["docs/conventions.md"]       # extra files every agent reads
@@ -104,7 +103,7 @@ watch = "gh pr checks {branch} --watch --fail-fast"   # wait for CI on each pull
 
 Scripts those commands call live in `.ralph/bin/`. Ralph copies that folder into every worktree it works in, a change can extend it (new sample data, say), and what a change adds is copied back to your checkout when it finishes. If the app will not start for a change, an agent repairs the scripts and Ralph tries again. Checks see `RALPH_BASE`, the commit the change started from.
 
-**Which tests run.** With a test runner, Ralph never runs the whole suite. Before a slice's code is written it runs the test files that slice just wrote, and they must fail. After each later step it runs every test file the change wrote or edited, the test paired with each source file it touched (`pairs`), and whatever the runner itself finds related to those files (`related = { sources = [...], run = "... {files}" }`, as Vitest and Jest can). The activity log says which files ran, and says so when nothing a change touched has a test. Agents are told the same rule, so nobody runs the suite by hand. The whole suite is CI's job: set `[publish] watch` to a command that returns once CI has finished for `{branch}`, failing with what went wrong, and Ralph hands a failure to an agent, pushes the fix to that pull request, carries it up the stack and waits again. A repository whose tests cannot be run a file at a time sets `[commands] test` instead, and Ralph runs that as it is.
+**Which tests run.** With a test runner, Ralph never runs the whole suite. Before a slice's code is written it runs the test files that slice just wrote, and they must fail. After each later step it runs every test file the change wrote or edited and the test named after each source file it touched, wherever the repository keeps it (`cart_spec.rb`, `test_cart.py`, `cart.test.ts` or `CartTest.java` for `cart`); `pairs` states the ones whose names do not match. A runner that works a folder or package at a time takes `{dirs}` instead of `{files}` and gets the folder of each touched file, or with `near = "Cargo.toml"` the nearest package above it. A runner that can find related tests itself is asked to (`related = { sources = [...], run = "... {files}" }`). RSpec, Minitest, Cargo, Go, Vitest, Jest and pytest are detected; for anything else Set up writes a `[[tests]]` entry and tries it on one real test file. The activity log says what ran, and says so when nothing a change touched has a test. Agents are told the same rule, so nobody runs the suite by hand. The whole suite is CI's job: set `[publish] watch` to a command that returns once CI has finished for `{branch}`, failing with what went wrong, and Ralph hands a failure to an agent, pushes the fix to that pull request, carries it up the stack and waits again. A repository whose tests cannot be run a file at a time sets `[commands] test` instead, and Ralph runs that as it is.
 
 A flow is `.ralph/flows/<name>.toml`, replayed in headless Chrome or the shell. Agents add and update flows as they build, and Ralph copies them back to your checkout when a change finishes:
 

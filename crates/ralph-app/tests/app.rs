@@ -168,7 +168,8 @@ fn the_repo_profile_is_shown_and_config_mistakes_are_reported() {
     std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
     let mut app = app(&dir, MockRunner::with_lines(["x"]));
     assert!(
-        app.profile_lines().contains(&"Test: cargo test --workspace (detected)".to_owned()),
+        app.profile_lines()
+            .contains(&"Lint: cargo clippy --workspace --all-targets -- -D warnings (detected)".to_owned()),
         "{:?}",
         app.profile_lines()
     );

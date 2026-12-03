@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::config::{self, RepoConfig};
 use crate::error::{Error, Result};
-use crate::testing::{Pair, Related, TestRunner};
+use crate::testing::{Related, TestRunner};
 
 const CONVENTION_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 const TEST: &str = "test";
@@ -84,10 +84,17 @@ impl Profile {
         } else if config.commands.contains_key(TEST) {
             Vec::new()
         } else {
-            [detect_rspec, detect_node_tests, detect_pytest]
-                .iter()
-                .filter_map(|detect| detect(repo))
-                .collect()
+            [
+                detect_rspec,
+                detect_minitest,
+                detect_cargo_tests,
+                detect_go_tests,
+                detect_node_tests,
+                detect_pytest,
+            ]
+            .iter()
+            .filter_map(|detect| detect(repo))
+            .collect()
         };
         if !profile.tests.is_empty() {
             profile.commands.remove(TEST);
@@ -211,20 +218,55 @@ fn detect_python(repo: &Path) -> Option<Detected> {
     Some(("python", commands))
 }
 
-fn detect_rspec(repo: &Path) -> Option<TestRunner> {
-    let pair = |source: &str, test: &str| Pair {
-        source: source.to_owned(),
-        test: test.to_owned(),
-    };
-    (repo.join("Gemfile").is_file() && repo.join("spec").is_dir()).then(|| TestRunner {
-        name: "rspec".to_owned(),
-        files: vec!["spec/**/*_spec.rb".to_owned()],
-        run: "bundle exec rspec {files}".to_owned(),
-        pairs: vec![
-            pair("app/{path}.rb", "spec/{path}_spec.rb"),
-            pair("lib/{path}.rb", "spec/lib/{path}_spec.rb"),
-        ],
+fn runner(name: &str, files: &[&str], run: &str) -> TestRunner {
+    TestRunner {
+        name: name.to_owned(),
+        files: files.iter().map(|glob| (*glob).to_owned()).collect(),
+        run: run.to_owned(),
+        sources: Vec::new(),
+        near: None,
+        pairs: Vec::new(),
         related: None,
+    }
+}
+
+fn mentions(repo: &Path, files: &[&str], word: &str) -> bool {
+    let said = |file: &&str| fs::read_to_string(repo.join(file)).is_ok_and(|text| text.contains(word));
+    files.iter().any(said)
+}
+
+fn detect_rspec(repo: &Path) -> Option<TestRunner> {
+    let used = repo.join(".rspec").is_file() || repo.join("spec").is_dir();
+    (repo.join("Gemfile").is_file() && used).then(|| runner("rspec", &["spec/**/*_spec.rb"], "bundle exec rspec {files}"))
+}
+
+fn detect_minitest(repo: &Path) -> Option<TestRunner> {
+    if !repo.join("Gemfile").is_file() || !repo.join("test").is_dir() {
+        return None;
+    }
+    let run = if repo.join("bin/rails").is_file() {
+        "bin/rails test {files}"
+    } else {
+        "bundle exec ruby -Itest -Ilib -e 'ARGV.each { |file| require File.expand_path(file) }' {files}"
+    };
+    Some(runner("minitest", &["test/**/*_test.rb", "test/**/test_*.rb"], run))
+}
+
+fn detect_cargo_tests(repo: &Path) -> Option<TestRunner> {
+    repo.join("Cargo.toml").is_file().then(|| TestRunner {
+        near: Some("Cargo.toml".to_owned()),
+        ..runner(
+            "cargo",
+            &["**/*.rs"],
+            "for crate in {dirs}; do cargo test --manifest-path \"$crate/Cargo.toml\" || exit 1; done",
+        )
+    })
+}
+
+fn detect_go_tests(repo: &Path) -> Option<TestRunner> {
+    repo.join("go.mod").is_file().then(|| TestRunner {
+        sources: vec!["**/*.go".to_owned()],
+        ..runner("go", &["**/*_test.go"], "go test {dirs}")
     })
 }
 
@@ -242,27 +284,23 @@ fn detect_node_tests(repo: &Path) -> Option<TestRunner> {
     } else {
         return None;
     };
+    let files = [
+        format!("**/*.{{test,spec}}.{{{SCRIPTS}}}"),
+        format!("**/__tests__/**/*.{{{SCRIPTS}}}"),
+    ];
     Some(TestRunner {
-        name: name.to_owned(),
-        files: vec![
-            format!("**/*.{{test,spec}}.{{{SCRIPTS}}}"),
-            format!("**/__tests__/**/*.{{{SCRIPTS}}}"),
-        ],
-        run: format!("{exec} {run}"),
-        pairs: Vec::new(),
+        files: files.to_vec(),
         related: Some(Related {
             sources: vec![format!("**/*.{{{SCRIPTS},vue,svelte}}")],
             run: format!("{exec} {related}"),
         }),
+        ..runner(name, &[], &format!("{exec} {run}"))
     })
 }
 
 fn detect_pytest(repo: &Path) -> Option<TestRunner> {
-    (repo.join("pyproject.toml").is_file() || repo.join("requirements.txt").is_file()).then(|| TestRunner {
-        name: "pytest".to_owned(),
-        files: vec!["**/test_*.py".to_owned(), "**/*_test.py".to_owned()],
-        run: "pytest {files}".to_owned(),
-        pairs: Vec::new(),
-        related: None,
-    })
+    let configured = ["pytest.ini", "conftest.py", "tests/conftest.py"];
+    let declared = ["pyproject.toml", "requirements.txt", "requirements-dev.txt", "setup.cfg", "tox.ini"];
+    let used = configured.iter().any(|file| repo.join(file).is_file()) || mentions(repo, &declared, "pytest");
+    used.then(|| runner("pytest", &["**/test_*.py", "**/*_test.py"], "pytest {files}"))
 }

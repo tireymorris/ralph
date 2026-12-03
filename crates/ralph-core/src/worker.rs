@@ -25,7 +25,7 @@ use crate::runner::{self, RunContext, Runner, RunnerError};
 use crate::slice::{self, Slice};
 use crate::state::{Demo, SliceStatus};
 use crate::store::{self, RunStore};
-use crate::testing::{self, TestRunner};
+use crate::testing::{self, TestRunner, Tree};
 use crate::tour;
 use crate::video;
 use crate::workspace::{Setup, Workspace};
@@ -673,7 +673,7 @@ impl Worker<'_> {
             let mut failed = None;
             for test in tests.into_iter().take(RUNNER_TRIES) {
                 let test = test.to_string_lossy().into_owned();
-                let command = runner.command(std::slice::from_ref(&test));
+                let command = runner.command(std::slice::from_ref(&test), &|file| dir.join(file).exists());
                 self.note(&format!("trying {} on one test file: {command}", runner.name))?;
                 match try_command(&command, dir, &session.base)? {
                     Ok(()) => {
@@ -1934,16 +1934,23 @@ impl Worker<'_> {
     }
 
     fn run_tests(&self, brief: &Brief<'_>, gate: &Gate) -> std::result::Result<Option<Failure>, Stop> {
-        let exists = |file: &Path| brief.workdir.join(file).is_file();
+        let exists = |file: &Path| brief.workdir.join(file).exists();
         let runners = &brief.profile.tests;
+        let since = match gate.expect {
+            Expect::Fail => brief.base,
+            Expect::Pass => brief.run_base,
+        };
+        let changed = git::changed_files(brief.workdir, since, ".")?;
+        let mut tracked = git::tracked_files(brief.workdir)?;
+        tracked.extend(changed.iter().filter(|file| !tracked.contains(file)).cloned().collect::<Vec<_>>());
+        let tree = Tree {
+            root: brief.workdir,
+            tracked: &tracked,
+            exists: &exists,
+        };
         let selected = match gate.expect {
-            Expect::Fail => testing::written(runners, &git::changed_files(brief.workdir, brief.base, ".")?, &exists),
-            Expect::Pass => testing::affected(
-                runners,
-                &git::changed_files(brief.workdir, brief.run_base, ".")?,
-                &exists,
-                brief.workdir,
-            ),
+            Expect::Fail => testing::written(runners, &changed, &tree),
+            Expect::Pass => testing::affected(runners, &changed, &tree),
         };
         if selected.is_empty() {
             return match gate.expect {

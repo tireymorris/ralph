@@ -28,7 +28,10 @@ fn a_rust_repo_gets_cargo_commands_without_any_config() {
     let profile = Profile::load(dir.path()).unwrap();
 
     assert_eq!(profile.stacks, ["rust"]);
-    assert_eq!(command(&profile, "test"), ("cargo test --workspace", Source::Detected));
+    assert_eq!(
+        (profile.tests[0].name.as_str(), profile.tests[0].near.as_deref()),
+        ("cargo", Some("Cargo.toml"))
+    );
     assert_eq!(command(&profile, "format"), ("cargo fmt --all --check", Source::Detected));
     assert!(command(&profile, "lint").0.starts_with("cargo clippy"));
 }
@@ -54,7 +57,7 @@ fn a_node_repo_uses_its_lockfiles_package_manager_and_only_scripts_that_exist() 
 fn a_go_repo_and_a_ruby_repo_are_detected() {
     let go = tempfile::tempdir().unwrap();
     write(go.path(), "go.mod", "module x\n");
-    assert_eq!(command(&Profile::load(go.path()).unwrap(), "test").0, "go test ./...");
+    assert_eq!(Profile::load(go.path()).unwrap().tests[0].run, "go test {dirs}");
 
     let ruby = tempfile::tempdir().unwrap();
     write(ruby.path(), "Gemfile", "");
@@ -172,4 +175,21 @@ fn a_repo_with_no_known_stack_has_an_empty_profile() {
 
     assert!(profile.commands.is_empty());
     assert!(profile.stacks.is_empty());
+}
+
+#[test]
+fn a_test_runner_is_only_detected_where_the_repository_shows_it_is_used() {
+    let scripts = tempfile::tempdir().unwrap();
+    write(scripts.path(), "requirements.txt", "requests\n");
+    assert!(Profile::load(scripts.path()).unwrap().tests.is_empty());
+
+    let tested = tempfile::tempdir().unwrap();
+    write(tested.path(), "requirements.txt", "requests\npytest\n");
+    assert_eq!(Profile::load(tested.path()).unwrap().tests[0].run, "pytest {files}");
+
+    let rails = tempfile::tempdir().unwrap();
+    write(rails.path(), "Gemfile", "");
+    write(rails.path(), "bin/rails", "");
+    write(rails.path(), "test/models/cart_test.rb", "");
+    assert_eq!(Profile::load(rails.path()).unwrap().tests[0].run, "bin/rails test {files}");
 }
