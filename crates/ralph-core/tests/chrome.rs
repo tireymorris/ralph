@@ -20,6 +20,12 @@ const PAGE: &str = r#"<!doctype html>
 <footer>served just now</footer>
 </body></html>"#;
 
+const TITLED: &str = r#"<!doctype html>
+<html><head><title>Todos</title></head><body>
+<input aria-label="Title"> <button onclick="document.querySelector('p').textContent = document.querySelector('input').value">Add</button>
+<p></p>
+</body></html>"#;
+
 const BUSY: &str = r#"<!doctype html>
 <html><body><main>Always loading</main>
 <script>const poll = () => { for (let i = 0; i < 4; i++) fetch('/slow?' + Math.random()).then(i ? () => {} : poll); }; poll();</script>
@@ -36,6 +42,8 @@ fn serve() -> String {
             let request = String::from_utf8_lossy(&request[..read]).into_owned();
             let body = if request.starts_with("GET /about") {
                 "<html><body><main>We make lists.</main></body></html>"
+            } else if request.starts_with("GET /titled") {
+                TITLED
             } else if request.starts_with("GET /busy") {
                 BUSY
             } else if request.starts_with("GET /slow") {
@@ -183,4 +191,43 @@ fn a_page_that_never_stops_loading_things_can_still_be_visited_and_left() {
     let recording = flow::record(&flow, &target, &chrome, &dir.path().join("demo"));
 
     assert_eq!(recording.replay.failure, None);
+}
+
+#[test]
+fn a_word_that_is_also_a_tag_in_the_head_finds_what_is_on_the_page() {
+    let Some(chrome) = chrome() else { return };
+    let url = serve();
+    let dir = tempfile::tempdir().unwrap();
+    let flow = flow::parse(
+        "titled",
+        r##"
+[[step]]
+visit = "/titled"
+[[step]]
+fill = "Title"
+value = "Call mum"
+[[step]]
+click = "Add"
+[[step]]
+wait_for = "Call mum"
+"##,
+    )
+    .unwrap();
+    let target = Target {
+        url: Some(&url),
+        dir: dir.path(),
+        vars: Vec::new(),
+    };
+
+    let replay = flow::replay(&flow, &target, &chrome);
+
+    assert_eq!(replay.failure, None);
+
+    let absent = flow::parse(
+        "absent",
+        "[[step]]\nvisit = \"/titled\"\n[[step]]\nwait_for = \"title\"\ntimeout_secs = 1\n",
+    )
+    .unwrap();
+    let failure = flow::replay(&absent, &target, &chrome).failure.unwrap();
+    assert!(failure.message.contains("did not appear"), "{failure:?}");
 }

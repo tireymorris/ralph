@@ -1,8 +1,9 @@
 const visible = (element) => element.getClientRects().length > 0;
 const label = (element) => (element.innerText || element.value || element.getAttribute("aria-label") || "").trim();
+const FIELDS = "input, textarea, select, [contenteditable]";
 const bySelector = (target) => {
   try {
-    return document.querySelector(target);
+    return Array.from(document.querySelectorAll(target)).find((element) => !element.closest("head")) || null;
   } catch {
     return null;
   }
@@ -15,8 +16,8 @@ const clickable = (target) =>
   bySelector(target) || byText(target, "button, a, [role=button], input[type=submit], input[type=button], summary, label") || byText(target, "body *");
 const field = (target) => {
   const found = bySelector(target);
-  if (found) return found;
-  const fields = Array.from(document.querySelectorAll("input, textarea, select, [contenteditable]"));
+  if (found && found.matches(FIELDS)) return found;
+  const fields = Array.from(document.querySelectorAll(FIELDS));
   const named = Array.from(document.querySelectorAll("label")).find((element) => label(element) === target);
   if (named) return named.control || named.querySelector("input, textarea, select");
   return fields.find((element) => [element.placeholder, element.name, element.getAttribute("aria-label")].includes(target)) || null;

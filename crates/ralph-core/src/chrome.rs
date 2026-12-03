@@ -88,7 +88,7 @@ impl ChromePage {
             .map(|argument| serde_json::Value::from(*argument).to_string())
             .collect();
         let script = format!(
-            "(() => {{ {FINDERS}\nreturn JSON.stringify({function}({})); }})()",
+            "(() => {{ try {{ {FINDERS}\nreturn JSON.stringify({function}({})); }} catch (error) {{ return JSON.stringify({{ error: String(error) }}); }} }})()",
             arguments.join(", ")
         );
         let result = self.tab.evaluate(&script, false).map_err(|error| error.to_string())?;
