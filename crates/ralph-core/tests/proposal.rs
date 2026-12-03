@@ -202,3 +202,29 @@ fn a_flow_is_recorded_and_kept_in_the_checkout_even_when_the_repository_ignores_
     .unwrap();
     assert_eq!(tracked, "", "nothing under .ralph is committed");
 }
+
+#[test]
+fn a_change_that_failed_while_recording_its_proposal_is_picked_back_up() {
+    let repo = git_repo();
+    let marker = repo.path().join("app-can-start");
+    let config = format!(
+        "[env]\nup = \"sleep 30\"\nready = \"test -f {}\"\nready_timeout_secs = 1\n",
+        marker.display()
+    );
+    fs::create_dir_all(repo.path().join(".ralph")).unwrap();
+    fs::write(repo.path().join(".ralph/config.toml"), config).unwrap();
+    let (engine, run, state) = start(repo.path(), &mocking());
+    assert_eq!(state.status, Status::Failed);
+    fs::write(&marker, "").unwrap();
+
+    let feedback = "it can start now".into();
+    engine
+        .dispatch(Command::FollowUp {
+            run: run.clone(),
+            feedback,
+        })
+        .unwrap();
+    let state = engine.wait_until_settled(&run, WAIT).unwrap();
+
+    assert_eq!(approval(&state).0, "proposal");
+}

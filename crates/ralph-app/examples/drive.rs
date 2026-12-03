@@ -9,10 +9,11 @@ use ralph_app::app::{App, Message, Tab};
 use ralph_app::view::{WINDOW, theme, view};
 use ralph_core::engine::Engine;
 
-const USAGE: &str = "usage: drive REPO PICTURE.png (look | instructions | settings | expand [N] | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | note TEXT | stop)";
+const USAGE: &str = "usage: drive REPO PICTURE.png (look | instructions | settings | expand [N] | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | note TEXT | follow TEXT | stop)";
 
 fn shoot(app: &App, path: &PathBuf) {
     let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(path.with_file_name(format!("{}-wgpu.png", path.file_stem().unwrap().to_string_lossy())));
     let settings = Settings {
         default_font: Font::with_name("Arial"),
         ..Settings::default()
@@ -82,6 +83,12 @@ fn main() {
             app.update(Message::NoteChanged(said));
             app.update(Message::NotePressed);
             waits = false;
+        }
+        "follow" => {
+            app.update(Message::NoteChanged(said));
+            app.update(Message::NotePressed);
+            std::thread::sleep(Duration::from_secs(5));
+            app.update(Message::Tick);
         }
         "stop" => app.update(Message::CancelPressed),
         _ => {

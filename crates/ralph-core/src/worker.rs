@@ -791,7 +791,11 @@ impl Worker<'_> {
         artifacts: &mut Artifacts,
     ) -> std::result::Result<(), Stop> {
         let branch = format!("{}-proposal", brief.branch);
-        git::switch_to_new_branch(brief.workdir, &branch)?;
+        if git::has_branch(brief.workdir, &branch) {
+            git::switch(brief.workdir, &branch)?;
+        } else {
+            git::switch_to_new_branch(brief.workdir, &branch)?;
+        }
         let built = self.mock_proposal(brief, &branch, approve, environment, artifacts);
         git::switch_back(brief.workdir, brief.branch)?;
         let flows = built?;
