@@ -9,6 +9,7 @@ use ralph_app::app::{App, Message, Tab};
 use ralph_app::view::{WINDOW, theme, view};
 use ralph_core::engine::Engine;
 
+const PASSES: usize = 6;
 const USAGE: &str = "usage: drive REPO PICTURE.png (look | instructions | settings | expand [N] | start PROMPT | setup HINT | approve | decline | details | next | revise TEXT | note TEXT | follow TEXT | stop)";
 
 fn shoot(app: &App, path: &PathBuf) {
@@ -19,8 +20,10 @@ fn shoot(app: &App, path: &PathBuf) {
         ..Settings::default()
     };
     let mut ui = Simulator::with_size(settings, Size::new(WINDOW.0, WINDOW.1), view(app));
-    let _ = ui.snapshot(&theme()).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    for _ in 0..PASSES {
+        let _ = ui.snapshot(&theme()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let stem = path.with_extension("");
     ui.snapshot(&theme()).unwrap().matches_image(&stem).unwrap();
 }

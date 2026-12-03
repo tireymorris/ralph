@@ -123,7 +123,11 @@ fn a_recorded_flow_is_filmed_and_made_into_a_video() {
     let recording = flow::record(&flow, &target, &chrome, &dir.path().join("demo"));
 
     assert_eq!(recording.replay.failure, None);
-    assert_eq!(recording.screenshots.len(), 3);
+    assert_eq!(
+        recording.screenshots.len(),
+        2,
+        "the wait changes nothing on the page, so it adds no picture"
+    );
     let frames = recording.frames.unwrap();
     assert!(std::fs::read_dir(&frames).unwrap().count() >= video::CLOSING_FRAMES);
     assert_eq!(

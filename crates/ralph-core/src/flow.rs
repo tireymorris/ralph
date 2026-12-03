@@ -267,6 +267,7 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
     let mut page: Option<Box<dyn Page>> = None;
     let mut snapshots = Vec::new();
     let mut screenshots = Vec::new();
+    let mut last: Option<Vec<u8>> = None;
     let mut transcript = String::new();
     let mut frames = None;
     let _ = record.map(fs::create_dir_all);
@@ -291,8 +292,10 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
         let pictured = !matches!(step, Step::Run { .. } | Step::Snapshot { .. });
         if let (Some(dir), Some(page), true) = (record, page.as_mut(), pictured) {
             let path = dir.join(format!("{:02}-{}.png", index + 1, step.action()));
-            if page.screenshot().is_ok_and(|picture| fs::write(&path, picture).is_ok()) {
+            let picture = page.screenshot().ok().filter(|picture| last.as_ref() != Some(picture));
+            if let Some(picture) = picture.filter(|picture| fs::write(&path, picture).is_ok()) {
                 screenshots.push(path);
+                last = Some(picture);
             }
         }
         match outcome {
