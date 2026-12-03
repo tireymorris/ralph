@@ -129,7 +129,15 @@ fn a_recorded_flow_is_filmed_and_made_into_a_video() {
         "the wait changes nothing on the page, so it adds no picture"
     );
     let frames = recording.frames.unwrap();
-    assert!(std::fs::read_dir(&frames).unwrap().count() >= video::CLOSING_FRAMES);
+    let mut filmed: Vec<_> = std::fs::read_dir(&frames).unwrap().map(|frame| frame.unwrap().path()).collect();
+    filmed.sort();
+    assert!(filmed.len() >= video::CLOSING_FRAMES);
+    let pictures: Vec<Vec<u8>> = filmed.iter().map(|frame| std::fs::read(frame).unwrap()).collect();
+    let still = pictures.chunk_by(|one, next| one == next).map(<[Vec<u8>]>::len).max().unwrap();
+    assert!(
+        still <= video::HELD_FRAMES + video::CLOSING_FRAMES,
+        "a page that is not changing is held for a moment, not filmed for as long as it sits there: {still}"
+    );
     assert_eq!(
         video::assemble(&frames, &dir.path().join("out.mp4"), "no-such-encoder").unwrap(),
         None

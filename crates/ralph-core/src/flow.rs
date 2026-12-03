@@ -282,10 +282,11 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
             _ => {
                 let opened = page.is_some();
                 open(target, browser, &mut page).and_then(|page| {
+                    let done = on_page(step, target, page);
                     if let (false, Some(dir)) = (opened, record) {
                         frames = page.film(&dir.join(FRAMES_DIR)).ok().map(|()| dir.join(FRAMES_DIR));
                     }
-                    on_page(step, target, page)
+                    done
                 })
             }
         };

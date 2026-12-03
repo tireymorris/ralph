@@ -186,6 +186,8 @@ impl Page for ChromePage {
             let mut count = 0;
             let mut closing = video::CLOSING_FRAMES;
             let mut patience = FIRST_FRAME_WAITS;
+            let mut last: Option<Vec<u8>> = None;
+            let mut held = 0;
             while closing > 0 {
                 let empty = latest.lock().is_ok_and(|latest| latest.is_none());
                 if stopped.load(Ordering::Relaxed) && empty && patience > 0 {
@@ -200,8 +202,12 @@ impl Page for ChromePage {
                     let _ = tab.ack_screencast(session);
                 }
                 if let Some(picture) = latest.lock().ok().and_then(|latest| latest.clone()) {
-                    count += 1;
-                    let _ = std::fs::write(frames.join(format!("{count:05}.jpg")), picture);
+                    held = if last.as_ref() == Some(&picture) { held + 1 } else { 0 };
+                    if held < video::HELD_FRAMES || stopped.load(Ordering::Relaxed) {
+                        count += 1;
+                        let _ = std::fs::write(frames.join(format!("{count:05}.jpg")), &picture);
+                    }
+                    last = Some(picture);
                 }
             }
         });
