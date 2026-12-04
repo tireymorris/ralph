@@ -12,7 +12,13 @@ You need [Rust](https://rustup.rs) 1.90 or newer and git. Then:
 cargo install --locked --git https://github.com/tireymorris/ralph --branch v2 ralph
 ```
 
-This builds `ralph` into `~/.cargo/bin` (a couple of minutes the first time). Run the same command again to update, and `cargo uninstall ralph` to remove it. If `ralph` is not found afterwards, add `~/.cargo/bin` to your `PATH`.
+To install the checkout you already have, from that directory:
+
+```bash
+./install.sh
+```
+
+Either way this builds `ralph` into `~/.cargo/bin` (a couple of minutes the first time). Run the same command again to update, and `cargo uninstall ralph` to remove it. If `ralph` is not found afterwards, add `~/.cargo/bin` to your `PATH`.
 
 Ralph drives other tools as it works. Install the ones for the parts you want:
 
