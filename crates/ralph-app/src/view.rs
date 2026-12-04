@@ -333,43 +333,7 @@ fn doing(phase: &str) -> &'static str {
 }
 
 fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
-    let (label, color) = status_look(state.status.label());
-    let mut facts = row![pill(label, color)].spacing(10).align_y(Center);
-    let busy = matches!(state.status, Status::Running | Status::Pending);
-    if let Some(phase) = app.step_name().filter(|_| busy) {
-        facts = facts.push(text(doing(phase)).size(13).color(MUTED));
-    }
-    if let Some(branch) = &state.branch {
-        facts = facts.push(text(branch.as_str()).size(11).font(Font::MONOSPACE).color(FAINT));
-    }
-    let mut header = row![column![text(clipped(&state.prompt, 110)).size(20), facts].spacing(8).width(Fill)]
-        .spacing(12)
-        .align_y(Center);
-    if app.can_cancel() {
-        let cancel = button(text("Stop").size(13))
-            .padding([8, 14])
-            .style(|_, status| outline(BAD, status))
-            .on_press(Message::CancelPressed);
-        header = header.push(cancel);
-    }
-    if app.can_discard() && app.discarding() {
-        let keep = button(text("Keep").size(13))
-            .padding([8, 14])
-            .style(|_, status| outline(INK, status))
-            .on_press(Message::DiscardDropped);
-        let discard = button(text("Delete its branches and worktree").size(13))
-            .padding([8, 14])
-            .style(|_, status| outline(BAD, status))
-            .on_press(Message::DiscardConfirmed);
-        header = header.push(keep).push(discard);
-    } else if app.can_discard() {
-        let discard = button(text("Discard").size(13))
-            .padding([8, 14])
-            .style(|_, status| outline(MUTED, status))
-            .on_press(Message::DiscardPressed);
-        header = header.push(discard);
-    }
-
+    let header = run_header(app, state);
     let mut main = column![].spacing(16).width(Fill).height(Fill);
     if let Some(error) = &state.error {
         main = main.push(card(titled("This change stopped", error.as_str())).style(|_| raised(Color { a: 0.5, ..BAD })));
@@ -419,6 +383,46 @@ fn run_view<'a>(app: &'a App, state: &'a RunState) -> Element<'a, Message> {
         body = body.push(details);
     }
     column![header, stepper(app.stages()), body].spacing(18).height(Fill).into()
+}
+
+fn run_header<'a>(app: &'a App, state: &'a RunState) -> Row<'a, Message> {
+    let (label, color) = status_look(state.status.label());
+    let mut facts = row![pill(label, color)].spacing(10).align_y(Center);
+    let busy = matches!(state.status, Status::Running | Status::Pending);
+    if let Some(phase) = app.step_name().filter(|_| busy) {
+        facts = facts.push(text(doing(phase)).size(13).color(MUTED));
+    }
+    if let Some(branch) = &state.branch {
+        facts = facts.push(text(branch.as_str()).size(11).font(Font::MONOSPACE).color(FAINT));
+    }
+    let mut header = row![column![text(clipped(&state.prompt, 110)).size(20), facts].spacing(8).width(Fill)]
+        .spacing(12)
+        .align_y(Center);
+    if app.can_cancel() {
+        let cancel = button(text("Stop").size(13))
+            .padding([8, 14])
+            .style(|_, status| outline(BAD, status))
+            .on_press(Message::CancelPressed);
+        header = header.push(cancel);
+    }
+    if app.can_discard() && app.discarding() {
+        let keep = button(text("Keep").size(13))
+            .padding([8, 14])
+            .style(|_, status| outline(INK, status))
+            .on_press(Message::DiscardDropped);
+        let discard = button(text("Delete its branches and worktree").size(13))
+            .padding([8, 14])
+            .style(|_, status| outline(BAD, status))
+            .on_press(Message::DiscardConfirmed);
+        header = header.push(keep).push(discard);
+    } else if app.can_discard() {
+        let discard = button(text("Discard").size(13))
+            .padding([8, 14])
+            .style(|_, status| outline(MUTED, status))
+            .on_press(Message::DiscardPressed);
+        header = header.push(discard);
+    }
+    header
 }
 
 fn outcome(state: &RunState) -> Option<Element<'_, Message>> {

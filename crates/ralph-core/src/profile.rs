@@ -196,10 +196,7 @@ fn detect_ruby(repo: &Path) -> Option<Detected> {
 
 fn detect_node(repo: &Path) -> Option<Detected> {
     let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(repo.join("package.json")).ok()?).ok()?;
-    let manager = [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn")]
-        .into_iter()
-        .find_map(|(lockfile, manager)| repo.join(lockfile).is_file().then_some(manager))
-        .unwrap_or("npm");
+    let manager = node_manager(repo);
     let script = |candidates: &[&str]| {
         candidates
             .iter()
@@ -207,11 +204,7 @@ fn detect_node(repo: &Path) -> Option<Detected> {
             .map(|name| format!("{manager} run {name}"))
     };
     let depends = |name: &str| manifest["devDependencies"][name].is_string() || manifest["dependencies"][name].is_string();
-    let exec = match manager {
-        "pnpm" => "pnpm exec",
-        "yarn" => "yarn",
-        _ => "npx",
-    };
+    let exec = node_exec(manager);
     let prettier = depends("prettier").then(|| format!("{exec} prettier --check {{files: {PRETTY}}}"));
     let commands = [
         ("format", prettier.or_else(|| script(&["format:check", "prettier:check", "format"]))),
@@ -219,6 +212,21 @@ fn detect_node(repo: &Path) -> Option<Detected> {
         ("test", script(&["test"])),
     ];
     Some(("node", commands.into_iter().filter_map(|(name, run)| Some((name, run?))).collect()))
+}
+
+fn node_manager(repo: &Path) -> &'static str {
+    [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn")]
+        .into_iter()
+        .find_map(|(lockfile, manager)| repo.join(lockfile).is_file().then_some(manager))
+        .unwrap_or("npm")
+}
+
+fn node_exec(manager: &str) -> &'static str {
+    match manager {
+        "pnpm" => "pnpm exec",
+        "yarn" => "yarn",
+        _ => "npx",
+    }
 }
 
 fn detect_python(repo: &Path) -> Option<Detected> {
@@ -293,10 +301,7 @@ fn detect_go_tests(repo: &Path) -> Option<TestRunner> {
 fn detect_node_tests(repo: &Path) -> Option<TestRunner> {
     let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(repo.join("package.json")).ok()?).ok()?;
     let depends = |name: &str| manifest["devDependencies"][name].is_string() || manifest["dependencies"][name].is_string();
-    let exec = [("pnpm-lock.yaml", "pnpm exec"), ("yarn.lock", "yarn")]
-        .into_iter()
-        .find_map(|(lockfile, exec)| repo.join(lockfile).is_file().then_some(exec))
-        .unwrap_or("npx");
+    let exec = node_exec(node_manager(repo));
     let (name, run) = if depends("vitest") {
         ("vitest", "vitest run {files}")
     } else if depends("jest") {

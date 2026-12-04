@@ -11,30 +11,62 @@ use crate::config;
 use crate::error::{Error, Result};
 
 const EXTENSION: &str = "md";
-const BUILTIN: [(&str, &str); 23] = [
-    ("address-review", include_str!("../fragments/address-review.md")),
-    ("commit-rules", include_str!("../fragments/commit-rules.md")),
-    ("conventions", include_str!("../fragments/conventions.md")),
-    ("fix", include_str!("../fragments/fix.md")),
-    ("fix-environment", include_str!("../fragments/fix-environment.md")),
-    ("map-tests", include_str!("../fragments/map-tests.md")),
-    ("fix-flow", include_str!("../fragments/fix-flow.md")),
-    ("flows", include_str!("../fragments/flows.md")),
-    ("implement", include_str!("../fragments/implement.md")),
-    ("plan", include_str!("../fragments/plan.md")),
-    ("plan-review", include_str!("../fragments/plan-review.md")),
-    ("pr-description", include_str!("../fragments/pr-description.md")),
-    ("proposal", include_str!("../fragments/proposal.md")),
-    ("repo-context", include_str!("../fragments/repo-context.md")),
-    ("review", include_str!("../fragments/review.md")),
-    ("setup", include_str!("../fragments/setup.md")),
-    ("slices", include_str!("../fragments/slices.md")),
-    ("task", include_str!("../fragments/task.md")),
-    ("tdd", include_str!("../fragments/tdd.md")),
-    ("tests-must-fail", include_str!("../fragments/tests-must-fail.md")),
-    ("tour", include_str!("../fragments/tour.md")),
-    ("triage", include_str!("../fragments/triage.md")),
-    ("write-tests", include_str!("../fragments/write-tests.md")),
+const FRAGMENTS: [(&str, &str, &str); 23] = [
+    ("proposal", "Mocking the proposal", include_str!("../fragments/proposal.md")),
+    ("plan", "Planning the code", include_str!("../fragments/plan.md")),
+    ("plan-review", "Reviewing the plan", include_str!("../fragments/plan-review.md")),
+    (
+        "slices",
+        "Splitting the plan into pull requests",
+        include_str!("../fragments/slices.md"),
+    ),
+    ("write-tests", "Writing tests", include_str!("../fragments/write-tests.md")),
+    (
+        "tests-must-fail",
+        "Repairing tests that pass too early",
+        include_str!("../fragments/tests-must-fail.md"),
+    ),
+    ("implement", "Implementing", include_str!("../fragments/implement.md")),
+    ("fix", "Fixing failed checks", include_str!("../fragments/fix.md")),
+    ("review", "Reviewing the change", include_str!("../fragments/review.md")),
+    (
+        "address-review",
+        "Addressing review findings",
+        include_str!("../fragments/address-review.md"),
+    ),
+    ("fix-flow", "Fixing a failed flow", include_str!("../fragments/fix-flow.md")),
+    (
+        "fix-environment",
+        "Fixing an app that will not start",
+        include_str!("../fragments/fix-environment.md"),
+    ),
+    (
+        "map-tests",
+        "Finding the tests a change needs",
+        include_str!("../fragments/map-tests.md"),
+    ),
+    ("triage", "Sorting differences", include_str!("../fragments/triage.md")),
+    ("tour", "Writing the tour of the change", include_str!("../fragments/tour.md")),
+    (
+        "pr-description",
+        "Writing pull request descriptions",
+        include_str!("../fragments/pr-description.md"),
+    ),
+    ("setup", "Setting up the environment", include_str!("../fragments/setup.md")),
+    ("task", "Shared: The task", include_str!("../fragments/task.md")),
+    (
+        "repo-context",
+        "Shared: Repository context",
+        include_str!("../fragments/repo-context.md"),
+    ),
+    (
+        "conventions",
+        "Shared: Code conventions",
+        include_str!("../fragments/conventions.md"),
+    ),
+    ("tdd", "Shared: Test-first rules", include_str!("../fragments/tdd.md")),
+    ("commit-rules", "Shared: Commit rules", include_str!("../fragments/commit-rules.md")),
+    ("flows", "Shared: Writing user flows", include_str!("../fragments/flows.md")),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -77,9 +109,9 @@ pub struct Fragments {
 
 impl Fragments {
     pub fn load(repo: &Path, user_dir: Option<&Path>) -> Result<Self> {
-        let mut entries: BTreeMap<String, (FragmentSource, String)> = BUILTIN
+        let mut entries: BTreeMap<String, (FragmentSource, String)> = FRAGMENTS
             .iter()
-            .map(|(name, text)| ((*name).to_owned(), (FragmentSource::Builtin, text.trim_end().to_owned())))
+            .map(|(name, _, text)| ((*name).to_owned(), (FragmentSource::Builtin, text.trim_end().to_owned())))
             .collect();
         if let Some(user_dir) = user_dir {
             read_layer(&user_dir.join("fragments"), FragmentSource::User, &mut entries)?;
@@ -91,7 +123,7 @@ impl Fragments {
     }
 
     pub fn list(&self) -> Vec<FragmentInfo> {
-        let place = |name: &str| TITLES.iter().position(|(known, _)| *known == name).unwrap_or(TITLES.len());
+        let place = |name: &str| FRAGMENTS.iter().position(|(known, _, _)| *known == name).unwrap_or(FRAGMENTS.len());
         let mut list: Vec<FragmentInfo> = self
             .entries
             .iter()
@@ -139,35 +171,12 @@ impl Fragments {
     }
 }
 
-const TITLES: [(&str, &str); 23] = [
-    ("proposal", "Mocking the proposal"),
-    ("plan", "Planning the code"),
-    ("plan-review", "Reviewing the plan"),
-    ("slices", "Splitting the plan into pull requests"),
-    ("write-tests", "Writing tests"),
-    ("tests-must-fail", "Repairing tests that pass too early"),
-    ("implement", "Implementing"),
-    ("fix", "Fixing failed checks"),
-    ("review", "Reviewing the change"),
-    ("address-review", "Addressing review findings"),
-    ("fix-flow", "Fixing a failed flow"),
-    ("fix-environment", "Fixing an app that will not start"),
-    ("map-tests", "Finding the tests a change needs"),
-    ("triage", "Sorting differences"),
-    ("tour", "Writing the tour of the change"),
-    ("pr-description", "Writing pull request descriptions"),
-    ("setup", "Setting up the environment"),
-    ("task", "Shared: The task"),
-    ("repo-context", "Shared: Repository context"),
-    ("conventions", "Shared: Code conventions"),
-    ("tdd", "Shared: Test-first rules"),
-    ("commit-rules", "Shared: Commit rules"),
-    ("flows", "Shared: Writing user flows"),
-];
-
 pub(crate) fn title(name: &str) -> String {
-    let known = TITLES.iter().find(|(known, _)| *known == name);
-    known.map_or(name, |(_, title)| title).to_owned()
+    FRAGMENTS
+        .iter()
+        .find(|(known, _, _)| *known == name)
+        .map_or(name, |(_, title, _)| *title)
+        .to_owned()
 }
 
 fn repo_file(repo: &Path, name: &str) -> Result<std::path::PathBuf> {

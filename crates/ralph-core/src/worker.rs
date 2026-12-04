@@ -300,6 +300,43 @@ struct Target<'a> {
     base: &'a str,
 }
 
+struct PullRequestDraft {
+    title: String,
+    body: String,
+}
+
+fn publish_targets<'a>(stack: &'a [Built], branch: &'a str, run_base: &'a str, start_branch: &'a str) -> Vec<Target<'a>> {
+    if stack.is_empty() {
+        return vec![Target {
+            turn: None,
+            artifact: PULL_REQUEST.to_owned(),
+            branch,
+            into: start_branch,
+            base: run_base,
+        }];
+    }
+
+    let total = stack.len();
+    stack
+        .iter()
+        .enumerate()
+        .filter(|(_, built)| !built.published)
+        .map(|(position, built)| Target {
+            turn: Some(SliceTurn {
+                index: built.index,
+                total,
+                slice: &built.slice,
+                base: built.base.clone(),
+                feedback: None,
+            }),
+            artifact: format!("{PULL_REQUEST}-{}", built.index),
+            branch: &built.branch,
+            into: position.checked_sub(1).map_or(start_branch, |before| &stack[before].branch),
+            base: &built.base,
+        })
+        .collect()
+}
+
 impl Worker<'_> {
     fn execute(&self) -> std::result::Result<(), Stop> {
         let state = self.store.state(self.id)?;
@@ -1269,6 +1306,80 @@ impl Worker<'_> {
         self.note("review rounds used up; the last fixes were not reviewed again")
     }
 
+    fn approve_pull_requests(
+        &self,
+        brief: &Brief<'_>,
+        targets: &[Target<'_>],
+        demos: &[Demo],
+        publish: &PublishConfig,
+        program: &str,
+        artifacts: &mut Artifacts,
+    ) -> std::result::Result<Option<Vec<PullRequestDraft>>, Stop> {
+        let mut feedback: Option<String> = None;
+        loop {
+            let mut drafts = Vec::with_capacity(targets.len());
+            for target in targets {
+                let brief = Brief {
+                    base: target.base,
+                    branch: target.branch,
+                    turn: target.turn.as_ref(),
+                    ..*brief
+                };
+                let written = self.produce(&brief, PR_DESCRIPTION, Some(&target.artifact), feedback.as_deref(), artifacts)?;
+                let written = written.unwrap_or_default();
+                artifacts.insert(target.artifact.clone(), written.clone());
+                let (title, body) = written.trim().split_once('\n').unwrap_or((written.trim(), ""));
+                let title = title.trim_start_matches('#').trim().to_owned();
+                if title.is_empty() {
+                    return Err(Stop::Failed(format!(
+                        "{}: the description for {} has no title",
+                        brief.phase, target.branch
+                    )));
+                }
+                drafts.push(PullRequestDraft {
+                    title,
+                    body: body.trim().to_owned(),
+                });
+            }
+            let mut listed: Vec<String> = targets
+                .iter()
+                .zip(&drafts)
+                .map(|(target, draft)| format!("{} into {}\n\n{}\n\n{}", target.branch, target.into, draft.title, draft.body))
+                .collect();
+            listed.extend(demo_plan(demos, publish.demo_upload.as_deref()));
+            self.note(&format!(
+                "approving will push {} to {} and run {program}",
+                plural(targets.len(), "branch", "branches"),
+                publish.remote
+            ))?;
+            let mark = self.store.controls(self.id)?.len();
+            self.emit(Event::ApprovalRequested {
+                phase: brief.phase.to_owned(),
+                artifact: PULL_REQUEST.to_owned(),
+                content: listed.join("\n\n---\n\n"),
+            })?;
+            match self.reply(mark, |control| {
+                matches!(control, Control::Approve | Control::Skip | Control::Revise { .. })
+            })? {
+                Control::Revise { feedback: text } => {
+                    self.emit(Event::RevisionRequested {
+                        phase: brief.phase.to_owned(),
+                        feedback: text.clone(),
+                    })?;
+                    feedback = Some(text);
+                }
+                Control::Skip => return Ok(None),
+                _ => {
+                    self.emit(Event::Approved {
+                        phase: brief.phase.to_owned(),
+                        artifact: PULL_REQUEST.to_owned(),
+                    })?;
+                    return Ok(Some(drafts));
+                }
+            }
+        }
+    }
+
     fn publish_phase(
         &self,
         brief: &Brief<'_>,
@@ -1303,101 +1414,22 @@ impl Worker<'_> {
         }
 
         let demos = self.store.state(self.id)?.demos;
-        let total = stack.len();
-        let whole = [Target {
-            turn: None,
-            artifact: PULL_REQUEST.to_owned(),
-            branch: brief.branch,
-            into: start_branch,
-            base: brief.run_base,
-        }];
-        let stacked: Vec<Target<'_>> = stack
-            .iter()
-            .enumerate()
-            .filter(|(_, built)| !built.published)
-            .map(|(position, built)| Target {
-                turn: Some(SliceTurn {
-                    index: built.index,
-                    total,
-                    slice: &built.slice,
-                    base: built.base.clone(),
-                    feedback: None,
-                }),
-                artifact: format!("{PULL_REQUEST}-{}", built.index),
-                branch: &built.branch,
-                into: position.checked_sub(1).map_or(start_branch, |before| &stack[before].branch),
-                base: &built.base,
-            })
-            .collect();
-        let targets: &[Target<'_>] = if stack.is_empty() { &whole } else { &stacked };
+        let targets = publish_targets(stack, brief.branch, brief.run_base, start_branch);
 
-        let mut feedback: Option<String> = None;
-        let drafts = loop {
-            let mut drafts = Vec::with_capacity(targets.len());
-            for target in targets {
-                let brief = Brief {
-                    base: target.base,
-                    branch: target.branch,
-                    turn: target.turn.as_ref(),
-                    ..*brief
-                };
-                let written = self.produce(&brief, PR_DESCRIPTION, Some(&target.artifact), feedback.as_deref(), artifacts)?;
-                let written = written.unwrap_or_default();
-                artifacts.insert(target.artifact.clone(), written.clone());
-                let (title, body) = written.trim().split_once('\n').unwrap_or((written.trim(), ""));
-                let title = title.trim_start_matches('#').trim().to_owned();
-                if title.is_empty() {
-                    return Err(Stop::Failed(format!("{phase}: the description for {} has no title", target.branch)));
-                }
-                drafts.push((title, body.trim().to_owned()));
-            }
-            let mut listed: Vec<String> = targets
-                .iter()
-                .zip(&drafts)
-                .map(|(target, (title, body))| format!("{} into {}\n\n{title}\n\n{body}", target.branch, target.into))
-                .collect();
-            listed.extend(demo_plan(&demos, publish.demo_upload.as_deref()));
-            self.note(&format!(
-                "approving will push {} to {remote} and run {program}",
-                plural(targets.len(), "branch", "branches")
-            ))?;
-            let mark = self.store.controls(self.id)?.len();
-            self.emit(Event::ApprovalRequested {
-                phase: phase.to_owned(),
-                artifact: PULL_REQUEST.to_owned(),
-                content: listed.join("\n\n---\n\n"),
-            })?;
-            match self.reply(mark, |control| {
-                matches!(control, Control::Approve | Control::Skip | Control::Revise { .. })
-            })? {
-                Control::Revise { feedback: text } => {
-                    self.emit(Event::RevisionRequested {
-                        phase: phase.to_owned(),
-                        feedback: text.clone(),
-                    })?;
-                    feedback = Some(text);
-                }
-                Control::Skip => return self.note("not published: the branches are ready in this repository"),
-                _ => {
-                    self.emit(Event::Approved {
-                        phase: phase.to_owned(),
-                        artifact: PULL_REQUEST.to_owned(),
-                    })?;
-                    break drafts;
-                }
-            }
+        let Some(drafts) = self.approve_pull_requests(brief, &targets, &demos, publish, program, artifacts)? else {
+            return self.note("not published: the branches are ready in this repository");
         };
 
         let mut log = String::new();
         let shown = self.demo_section(&demos, publish.demo_upload.as_deref(), brief.workdir)?;
-        for (position, (target, (title, body))) in targets.iter().zip(&drafts).enumerate() {
+        for (position, (target, draft)) in targets.iter().zip(&drafts).enumerate() {
             let body_file = self.artifact_file(&format!("{}-body", target.artifact));
             let demo = shown.as_deref().filter(|_| position + 1 == targets.len()).unwrap_or_default();
-            std::fs::write(&body_file, format!("{body}\n{demo}"))?;
+            std::fs::write(&body_file, format!("{}\n{demo}", draft.body))?;
             self.timed(Work::Publish, "push", || git::push(brief.workdir, remote, target.branch))?;
             self.note(&format!("pushed {} to {remote}", target.branch))?;
             let fill = |arg: &String| {
-                arg.replace("{title}", title)
+                arg.replace("{title}", &draft.title)
                     .replace("{body_file}", &body_file.to_string_lossy())
                     .replace("{branch}", target.branch)
                     .replace("{base}", target.into)

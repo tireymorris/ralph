@@ -196,7 +196,9 @@ pub fn select_written(
             places.extend(lines.iter().map(|line| format!("{name}:{line}")));
             placed.push(name.into_owned());
         }
-        if let (Some(at), false) = (&runner.at, places.is_empty()) {
+        if !places.is_empty()
+            && let Some(at) = &runner.at
+        {
             selected.push(Selected {
                 runner: runner.name.clone(),
                 command: at.replace(LINES, &quoted(&places)),

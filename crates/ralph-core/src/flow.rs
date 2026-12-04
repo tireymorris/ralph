@@ -408,11 +408,11 @@ fn replay_steps(flow: &Flow, target: &Target<'_>, browser: &dyn Browser, stop_at
             }),
         }
     });
-    let failure = if stop_at_failure {
-        failures.next()
-    } else {
-        failures.collect::<Vec<_>>().into_iter().next()
-    };
+    let failure = failures.next();
+    if !stop_at_failure {
+        // Tolerant replay still runs later steps but reports only the first failure.
+        for _ in failures {}
+    }
     if let (Some(page), Some(_)) = (page.as_mut(), &frames) {
         page.cut();
     }

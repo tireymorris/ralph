@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 const FILE: &str = "diff --git ";
 const HUNK: &str = "@@ ";
 const STOP: &str = "## ";
@@ -153,12 +155,12 @@ pub fn render(stops: &[Stop], hunks: &[Hunk], screen: &str) -> String {
         prose: "The tour did not place these changes.".to_owned(),
         hunks: left,
     });
-    let mut shown: Vec<String> = Vec::new();
+    let mut shown: HashSet<String> = HashSet::new();
     let sections = stops.iter().chain(rest.iter()).enumerate().map(|(index, stop)| {
         let changes: Vec<String> = stop
             .hunks
             .iter()
-            .filter(|id| !shown.contains(id))
+            .filter(|id| !shown.contains(*id))
             .filter_map(|id| hunks.iter().find(|hunk| &hunk.id == id))
             .map(|hunk| format!("`{}`, {}\n\n```diff\n{}```", hunk.file, hunk.place, hunk.diff))
             .collect();
